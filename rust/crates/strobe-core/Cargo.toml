@@ -6,3 +6,7 @@ license.workspace = true
 description = "Strobe game core: the pure Rust port of the C# Strobe.Core reference implementation (SPEC-BEVY §3.0). No engine, no IO, no clock, no RNG."
 
 [dependencies]
+
+[[bench]]
+name = "hot_paths"
+harness = false
