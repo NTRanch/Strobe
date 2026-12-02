@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/hero-strobe-cast.png" alt="Strobe — the cast: Vivienne, Kaisa, Valentina, Maren, Yuna, Katya, Manon, Zuzana, Cordelia, Sadie" width="100%">
+</p>
+
 > **Game page:** the full storefront page for this game lives at [docs/GAME-PAGE.md](docs/GAME-PAGE.md).
 
 # STROBE
@@ -20,7 +24,10 @@ This is a sex-positive game about kinky women taking their own desire
 seriously — built so that going deeper is always her idea as much as
 yours.
 
-## The fantasy
+<div align="center">
+
+<details>
+<summary><strong>The fantasy</strong></summary>
 
 Her boyfriend loves the woman she performs. You'll meet the woman she
 is.
@@ -38,7 +45,24 @@ learn her, and she opens like a lock turning. Rush her, play off her
 desire, and it cools. There is no way to install a desire she doesn't
 have. There is only the one she's been waiting to be caught having.
 
-## The women
+</details>
+
+<details>
+<summary><strong>The women</strong></summary>
+
+<p align="center">
+  <img src="docs/cast/icon-loop-vivienne.svg" alt="Vivienne" width="88">
+  <img src="docs/cast/icon-loop-kaisa.svg" alt="Kaisa" width="88">
+  <img src="docs/cast/icon-loop-valentina.svg" alt="Valentina" width="88">
+  <img src="docs/cast/icon-loop-maren.svg" alt="Maren" width="88">
+  <img src="docs/cast/icon-loop-yuna.svg" alt="Yuna" width="88">
+  <img src="docs/cast/icon-loop-katya.svg" alt="Katya" width="88">
+  <img src="docs/cast/icon-loop-manon.svg" alt="Manon" width="88">
+  <img src="docs/cast/icon-loop-zuzana.svg" alt="Zuzana" width="88">
+  <img src="docs/cast/icon-loop-cordelia.svg" alt="Cordelia" width="88">
+  <img src="docs/cast/icon-loop-sadie.svg" alt="Sadie" width="88">
+</p>
+
 
 All ten heroines are adults (24–31), each with her own kink, her own
 arc, and two portraits: the woman she performs, and the woman she
@@ -75,7 +99,10 @@ becomes — you'll know the second one by her eyes.
   Works at dangerous heights, laughs loud, and blushes exactly when
   it counts.
 
-## How it plays
+</details>
+
+<details>
+<summary><strong>How it plays</strong></summary>
 
 Everything runs through one in-fiction phone — six apps, no more:
 
@@ -104,7 +131,10 @@ And when she reaches **Craving**, she starts initiating sessions
 herself. At **Self-Driven**, she requests them in advance. By the end,
 you're not pursuing her. You're keeping up.
 
-## Safe by design, deep by choice
+</details>
+
+<details>
+<summary><strong>Safe by design, deep by choice</strong></summary>
 
 Safety in *Strobe* is not a warning label. It's the machinery that
 makes depth possible:
@@ -120,7 +150,10 @@ makes depth possible:
 - **Nothing is installed.** Corruption only ever grows along the
   desire she already has.
 
-## The hardware lane — strictly opt-in
+</details>
+
+<details>
+<summary><strong>The hardware lane — strictly opt-in</strong></summary>
 
 *Strobe* can drive a Lovense toy in time with play — and it is built
 like it matters:
@@ -143,7 +176,10 @@ and a **judgement layer** where your timing becomes touch — dead-center
 hits land full, edge hits land faint, and even a miss has a texture:
 one short, dull, low thud. She feels how centered you are.
 
-## Under the hood
+</details>
+
+<details>
+<summary><strong>Under the hood</strong></summary>
 
 *Strobe* is built in **Rust on the Bevy engine**, with deterministic,
 rig-based animation — real models, authored motion curves, rendered
@@ -157,6 +193,10 @@ twenty portraits are done, the vertical slice — one heroine, end to
 end — is in production, and the full design record lives in this repo:
 the [game book](book/) renders the cast, tracker, and decisions as a
 readable site. The public demo — Vivienne's first chapter, free — is out now via [GitHub Releases](https://github.com/NTRanch/Strobe/releases/tag/v0.1.0-demo) (v0.1.0-demo).
+
+</details>
+
+</div>
 
 ---
 
