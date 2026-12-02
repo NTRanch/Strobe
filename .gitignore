@@ -1,2 +1,6 @@
 # mdBook build output - generated, never committed.
 book/dist/
+
+# Nix flake build outputs
+result
+.direnv/
