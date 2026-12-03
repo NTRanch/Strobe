@@ -55,10 +55,10 @@ fn overview(frame: &mut Frame, area: ratatui::layout::Rect, app: &App, facade: &
         }
     }
     lines.push(format!(
-        "bridge: state={} armed={} output_active={}",
-        status["bridge"]["state"].as_str().unwrap_or("?"),
-        status["bridge"]["armed"],
-        status["bridge"]["output_active"],
+        "ache link: connected={} streaming={} events_sent={}",
+        status["ache_link"]["connected"],
+        status["ache_link"]["streaming"],
+        status["ache_link"]["events_sent"],
     ));
     if app.runs.is_empty() {
         lines.push("last build/smoke: none this session".into());

@@ -229,8 +229,8 @@ struct Snap {
     session_closed: bool,
     tier: Option<i32>,
     curve: f64,
-    delivered: i32,
-    tier_ceiling: i32,
+    scene_value: f64,
+    tier_fraction: f64,
     aftercare_gate: bool,
     summary: Option<SummaryView>,
     ceiling: i32,
@@ -263,8 +263,8 @@ impl Default for Snap {
             session_closed: false,
             tier: None,
             curve: 0.0,
-            delivered: 0,
-            tier_ceiling: 0,
+            scene_value: 0.0,
+            tier_fraction: 0.0,
             aftercare_gate: false,
             summary: None,
             ceiling: 20,
@@ -1036,7 +1036,10 @@ fn build_game_ui(
                 INK,
             ));
             lines.push(line(
-                format!("Player ceiling: {}", snap.ceiling),
+                format!(
+                    "Player ceiling: {} (retired — governed by the ache operator config)",
+                    snap.ceiling
+                ),
                 TX,
                 108.0,
                 18.0,
@@ -1351,8 +1354,8 @@ fn build_session_ui(
     }
     lines.push(line(
         format!(
-            "Device readout — curve {:.2} · delivered {} of {}",
-            snap.curve, snap.delivered, snap.tier_ceiling
+            "Device readout — curve {:.2} · scene value {:.2} · tier fraction {:.2}",
+            snap.curve, snap.scene_value, snap.tier_fraction
         ),
         TX,
         60.0,
@@ -1593,8 +1596,8 @@ fn refresh_snap(sim: &SimHandle, snap: &mut Snap, ui: &mut Ui, data: &GameData) 
     snap.session_closed = core.session_closed();
     snap.tier = core.session_tier();
     snap.curve = core.readout.curve;
-    snap.delivered = core.readout.delivered;
-    snap.tier_ceiling = core.readout.tier_ceiling;
+    snap.scene_value = core.readout.scene_value;
+    snap.tier_fraction = core.readout.tier_fraction;
     snap.aftercare_gate = core.aftercare_gate;
     snap.summary = core.last_summary;
     snap.ceiling = core.settings.player_ceiling;

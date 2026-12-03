@@ -1,0 +1,42 @@
+# strobe-operator.toml — the ache server config for Strobe (G1).
+#
+# Run ache with this file:
+#   ACHE_MCP_CONFIG=<path-to-this-file> ache
+#
+# Arming is the OPERATOR's act: output flows only after the
+# operator arms ache with the `lovense_arm` tool. The game can
+# never arm ache — Strobe's in-game ArmToy only enables streaming
+# on the game side of the link; ache stays disarmed (and silent)
+# until the operator arms it.
+#
+# The player ceiling now lives HERE, in this operator config —
+# not in the game. `max_strength` caps the device strength ache
+# will emit for the mapping, and the source's `ceiling_percent`
+# caps the accepted event value: an event whose value exceeds
+# ceiling_percent/100 is REFUSED by ache at ingest with a typed
+# `over_ceiling` refusal and changes nothing. Over-ceiling events
+# are refused, never clamped — neither by ache nor by the game
+# (Strobe emits its authored scene values unclamped).
+#
+# The socket path below must match Strobe's AcheConfig
+# socket_path (strobe-ache's DEFAULT_SOCKET_PATH is the same
+# path). The device id is the operator's own; edit before use.
+
+[game]
+enabled = true
+tick_ms = 100
+socket = "/run/user/1000/ache-game.sock"
+
+[[game.source]]
+id = "strobe"
+gain_percent = 100
+ceiling_percent = 100
+
+[[game.map]]
+source = "strobe"
+event = "scene.intensity"
+kind = "set"
+# The operator's own device id — edit before use.
+device = "buttplug:0"
+function = "Vibrate"
+max_strength = 20

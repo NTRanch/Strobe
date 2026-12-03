@@ -239,7 +239,7 @@ mod tests {
     fn approve_executes_exactly_once() {
         let mut fake = FakeFacade::default();
         let mut app = App::default();
-        app.handle_line(&mut fake, "stage build bridge");
+        app.handle_line(&mut fake, "stage build ache");
         app.handle_line(&mut fake, "approve");
         assert_eq!(
             fake.calls

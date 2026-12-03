@@ -153,11 +153,10 @@ fn run_tutorial(app: &mut bevy_app::App, toy_events: &Arc<std::sync::Mutex<Vec<T
             let peak = core
                 .readout_history
                 .iter()
-                .map(|(_, delivered)| *delivered)
-                .max()
-                .unwrap_or(0);
+                .map(|(_, scene_value)| *scene_value)
+                .fold(0.0_f64, f64::max);
             println!(
-                "readout: {} delivered steps, peak strength {peak}",
+                "readout: {} steps, peak scene value {peak:.2}",
                 core.readout_history.len()
             );
         }

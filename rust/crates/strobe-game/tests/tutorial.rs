@@ -172,20 +172,25 @@ fn the_tutorial_loop_teaches_each_claim_it_makes() {
         .expect("comfort limit fired");
     let gated = refusal(&entries, "mandatory aftercare").expect("aftercare gate refusal");
     assert!(comfort < gated, "log: {entries:?}");
-    // (b) The chart delivered, clamped by the tier ceiling (5)
-    // under the tutorial's own player ceiling (10) — and the
-    // clamp actually engages (the master lesson is real: with
-    // the master on, delivery is not zeros).
+    // (b) The chart delivered scene values bounded by the tier
+    // fraction: this session reaches tier 1, so every value is
+    // curve × 0.25 and the envelope peak reaches exactly 0.25
+    // (the master lesson is real: with the master on, delivery
+    // is not zeros). The tutorial's stored player ceiling (10)
+    // is retired to ache's operator config and plays no part.
     let core = core(&app);
     assert!(!core.readout_history.is_empty());
     assert!(
-        core.readout_history.iter().all(|(_, d)| *d <= 5),
+        core.readout_history.iter().all(|(_, s)| *s <= 0.25),
         "peak: {:?}",
-        core.readout_history.iter().map(|(_, d)| d).max()
+        core.readout_history
+            .iter()
+            .map(|(_, s)| s)
+            .fold(0.0_f64, |peak, &value| f64::max(peak, value))
     );
     assert!(
-        core.readout_history.iter().any(|(_, d)| *d == 5),
-        "the clamp engages at the envelope peak"
+        core.readout_history.iter().any(|(_, s)| *s == 0.25),
+        "the envelope peak reaches the tier fraction exactly"
     );
     // (c) The beat session completed (the comfort-ended practice
     // session banks no clear); the aftercare gate is clear;

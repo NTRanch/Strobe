@@ -2,7 +2,7 @@
 //! `Screen` state, and the session-driver system. All simulation
 //! happens in `FixedUpdate` at the estate's pinned fixed step
 //! (dt = 1/120 s); the driver is an exclusive system so the whole
-//! step order — inputs, session, chart, bridge — is one
+//! step order — inputs, session, chart, ache link — is one
 //! deterministic sequence with no hidden parallelism.
 //!
 //! Session-driver obligations (G5-B): it owns the single
@@ -117,12 +117,17 @@ pub struct PlayerSettings {
     /// The toy master switch (B5). Default OFF (§4 criterion 1).
     pub toy_master_on: bool,
     /// The player's own haptic ceiling, 0..=20.
+    /// RETIRED to the ache operator config (G1): kept for
+    /// serde/save compatibility, still stored by
+    /// `SimInput::SetPlayerCeiling`, but no longer consulted in
+    /// the output path — the ceiling lives in ache's config
+    /// (`max_strength` / `ceiling_percent`) now.
     pub player_ceiling: i32,
     /// Whether analytics emission is enabled.
     pub analytics_enabled: bool,
     /// The per-install random id (rotatable in Settings).
     pub install_id: String,
-    /// Test knob: record every step's curve/delivered pair.
+    /// Test knob: record every step's curve/scene-value pair.
     #[serde(default)]
     pub record_readout_history: bool,
 }
@@ -165,29 +170,30 @@ pub enum ToySlot {
     Null(NullToyOutput),
     /// A recording slot for tests and headless verification.
     Recorder(std::sync::Arc<std::sync::Mutex<Vec<ToyEvent>>>),
-    /// The real bridge (worker thread + gate).
-    Bridge(strobe_bridge::worker::BridgeToyOutput),
+    /// The real ache link (worker thread + local mirror).
+    Ache(strobe_ache::AcheToyOutput),
 }
 
 /// One recorded toy event.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToyEvent {
-    /// A pattern burst: strengths + step duration in ms.
-    Pattern(Vec<i32>, u32),
+    /// A pattern burst: normalized scene values + step duration
+    /// in ms.
+    Pattern(Vec<f64>, u32),
     /// A stop (zeroing) command.
     Stop,
 }
 
 impl ToySlot {
-    fn send_pattern(&mut self, strengths: &[i32], step_ms: u32) {
+    fn send_pattern(&mut self, values: &[f64], step_ms: u32) {
         match self {
             ToySlot::Null(_) => {}
             ToySlot::Recorder(events) => {
                 if let Ok(mut events) = events.lock() {
-                    events.push(ToyEvent::Pattern(strengths.to_vec(), step_ms));
+                    events.push(ToyEvent::Pattern(values.to_vec(), step_ms));
                 }
             }
-            ToySlot::Bridge(adapter) => adapter.send_pattern(strengths, step_ms),
+            ToySlot::Ache(adapter) => adapter.send_pattern(values, step_ms),
         }
     }
 
@@ -199,7 +205,15 @@ impl ToySlot {
                     events.push(ToyEvent::Stop);
                 }
             }
-            ToySlot::Bridge(adapter) => adapter.stop_all(),
+            ToySlot::Ache(adapter) => adapter.stop_all(),
+        }
+    }
+
+    /// Re-open the ache link's local mirror for a new action
+    /// (a no-op for the other slots).
+    fn reopen(&mut self) {
+        if let ToySlot::Ache(adapter) = self {
+            adapter.reopen();
         }
     }
 }
@@ -242,22 +256,27 @@ pub enum SimInput {
         /// Timing offset in fixed steps (0 = on the beat).
         offset_steps: i64,
     },
-    /// Connect the toy bridge (discovery only follows).
+    /// Connect the toy: open the ache link.
     ConnectToy,
-    /// Arm the toy bridge (explicit player act).
+    /// Arm the toy: enable streaming, game-side only (explicit
+    /// player act). Ache's own arm is its operator's `lovense_arm`;
+    /// the game can never arm ache.
     ArmToy,
-    /// Disarm the toy bridge.
+    /// Disarm the toy: zero output and disable streaming.
     DisarmToy,
-    /// Disconnect the toy bridge.
+    /// Disconnect the toy: close the ache link.
     DisconnectToy,
     /// Set the toy master switch.
     SetToyMaster {
         /// The new value.
         on: bool,
     },
-    /// Set the player ceiling.
+    /// Set the player ceiling. Retired to the ache operator
+    /// config (G1): the value is still stored for save/settings
+    /// compatibility but is no longer consulted in the output
+    /// path.
     SetPlayerCeiling {
-        /// The new ceiling, clamped 0..=20.
+        /// The new ceiling, clamped 0..=20 (stored only).
         ceiling: i32,
     },
     /// Set analytics enabled.
@@ -381,15 +400,16 @@ pub struct SummaryView {
 }
 
 /// The pattern readout (B6): what the curve is doing *now*,
-/// shown on the session screen whether or not a bridge exists.
+/// shown on the session screen whether or not a link exists.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PatternReadout {
     /// The current combined curve value.
     pub curve: f64,
-    /// The delivered intensity for the current step.
-    pub delivered: i32,
-    /// The current tier ceiling.
-    pub tier_ceiling: i32,
+    /// The normalized scene value for the current step.
+    pub scene_value: f64,
+    /// The current tier fraction (the authored ceiling on the
+    /// scene value, as a fraction of the normalized scale).
+    pub tier_fraction: f64,
 }
 
 /// Everything needed to build the app.
@@ -450,8 +470,8 @@ pub struct SimCore {
     pub log: Vec<LogEntry>,
     /// The pattern readout.
     pub readout: PatternReadout,
-    /// Per-step (curve, delivered) history, when recording is on.
-    pub readout_history: Vec<(f64, i32)>,
+    /// Per-step (curve, scene value) history, when recording is on.
+    pub readout_history: Vec<(f64, f64)>,
     /// The stage the surfaces currently resolve.
     pub surfaces_stage: W5Stage,
     season_ended_emitted: bool,
@@ -717,13 +737,15 @@ impl SimCore {
                 }
             }
             SimInput::ConnectToy => {
-                if let ToySlot::Bridge(adapter) = &mut self.toy {
-                    adapter.connect_and_discover(self.tick);
+                if let ToySlot::Ache(adapter) = &mut self.toy {
+                    adapter.connect();
                 }
             }
             SimInput::ArmToy => {
-                if let ToySlot::Bridge(adapter) = &mut self.toy {
-                    adapter.arm(self.tick);
+                if let ToySlot::Ache(adapter) = &mut self.toy {
+                    // Game-side streaming enable only: ache's arm
+                    // belongs to its operator, never to the game.
+                    adapter.set_enabled(true);
                     self.emit(
                         EventType::FeatureUsed,
                         Payload::FeatureUsed {
@@ -733,13 +755,14 @@ impl SimCore {
                 }
             }
             SimInput::DisarmToy => {
-                if let ToySlot::Bridge(adapter) = &mut self.toy {
-                    adapter.disarm(self.tick);
+                if let ToySlot::Ache(adapter) = &mut self.toy {
+                    // Zero + disable streaming, in one act.
+                    adapter.stop_all();
                 }
             }
             SimInput::DisconnectToy => {
-                if let ToySlot::Bridge(adapter) = &mut self.toy {
-                    adapter.disconnect(self.tick);
+                if let ToySlot::Ache(adapter) = &mut self.toy {
+                    adapter.disconnect();
                 }
             }
             SimInput::SetToyMaster { on } => {
@@ -757,6 +780,10 @@ impl SimCore {
                 }
             }
             SimInput::SetPlayerCeiling { ceiling } => {
+                // Retired to the ache operator config (G1): stored
+                // for compatibility, never consulted in the output
+                // path — ache's `max_strength` / `ceiling_percent`
+                // govern, and ache refuses over-ceiling events.
                 self.settings.player_ceiling = ceiling.clamp(0, ToyCurve::MAX_INTENSITY);
                 self.emit(
                     EventType::SettingsChanged,
@@ -1109,9 +1136,7 @@ impl SimCore {
                 }
                 // Output may flow again for the new action (§4
                 // criterion 4: a new session action re-opens).
-                if let ToySlot::Bridge(adapter) = &mut self.toy {
-                    adapter.reopen();
-                }
+                self.toy.reopen();
             }
             Err(reason) => self.refuse("resume_trance", &reason),
         }
@@ -1235,38 +1260,37 @@ impl SimCore {
             return;
         }
         let tier = session.current_tier();
-        let previous_delivered = self.readout.delivered;
+        let previous_value = self.readout.scene_value;
         let step = {
             let chart = self.chart.as_mut().expect("chart checked above");
-            chart.advance(&self.data.chart, previous_delivered)
+            chart.advance(&self.data.chart, previous_value)
         };
-        let delivered = ToyCurve::compute_intensity(
-            self.settings.toy_master_on,
-            step.curve,
-            tier,
-            self.settings.player_ceiling,
-        );
+        // The scene value is Strobe's content law only (curve ×
+        // tier fraction, master-gated). No player ceiling is
+        // consulted here any more: ceilings are ache's operator
+        // config, enforced there by refusal (G1).
+        let scene_value = ToyCurve::scene_value(self.settings.toy_master_on, step.curve, tier);
         self.readout = PatternReadout {
             curve: step.curve,
-            delivered,
-            tier_ceiling: ToyCurve::MAX_INTENSITY * tier / Session::MAX_TIER,
+            scene_value,
+            tier_fraction: ToyCurve::tier_fraction(tier),
         };
         if self.settings.record_readout_history {
-            self.readout_history.push((step.curve, delivered));
+            self.readout_history.push((step.curve, scene_value));
         }
         if let Some(Judgement::Miss) = step.judgement {
             // The thud is already in the curve; nothing extra is
             // owed — absent output is the one forbidden shape.
         }
         if let Some(chart) = &mut self.chart {
-            if let Some((strengths, step_ms)) = chart.take_pattern() {
-                self.toy.send_pattern(&strengths, step_ms);
+            if let Some((values, step_ms)) = chart.take_pattern() {
+                self.toy.send_pattern(&values, step_ms);
             }
             if chart.finished() {
                 // The chart ends; the session continues in quiet
                 // until the player completes it.
                 self.readout.curve = 0.0;
-                self.readout.delivered = 0;
+                self.readout.scene_value = 0.0;
             }
         }
     }
@@ -1285,11 +1309,8 @@ fn driver_system(world: &mut World) {
         .remove_resource::<SimCore>()
         .expect("the app builder installs the sim core");
     core.step(inputs, world);
-    // The bridge watchdog ticks with the simulation (§3.5): the
-    // worker's clock is the sim tick, never a wall clock.
-    if let ToySlot::Bridge(adapter) = &core.toy {
-        adapter.pump_tick(core.tick);
-    }
+    // No pump here (G1): ache owns decay and emission timing on
+    // its own tick; the link worker is fire-and-forget.
     world.insert_resource(core);
 }
 

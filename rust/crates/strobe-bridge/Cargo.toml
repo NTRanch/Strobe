@@ -1,9 +1,0 @@
-[package]
-name = "strobe-bridge"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-description = "Strobe Lovense bridge: the pure safety gate core plus transports (SPEC §4 B1-B5, SPEC-BEVY §3.5). Bevy-independent."
-
-[dependencies]
-strobe-core.workspace = true

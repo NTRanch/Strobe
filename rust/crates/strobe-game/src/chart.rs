@@ -7,9 +7,9 @@
 //! output teaches nothing.
 //!
 //! Delivery discipline (§4 B3): output leaves as pattern bursts,
-//! never per-hit function calls. The player samples the delivered
-//! intensity every 15 steps (125 ms) and emits one pattern per two
-//! beats (8 strengths × 125 ms = exactly the 1 s pattern floor).
+//! never per-hit function calls. The player samples the scene
+//! value every 15 steps (125 ms) and emits one pattern per two
+//! beats (8 values × 125 ms = exactly the 1 s pattern floor).
 
 use crate::data::{ChartData, ChartNote};
 
@@ -57,8 +57,8 @@ pub struct ChartPlayer {
     inputs: Vec<(u64, i64)>,
     resolved: Vec<bool>,
     thud_until: u64,
-    samples: Vec<i32>,
-    pending_pattern: Option<(Vec<i32>, u32)>,
+    samples: Vec<f64>,
+    pending_pattern: Option<(Vec<f64>, u32)>,
 }
 
 impl ChartPlayer {
@@ -107,12 +107,13 @@ impl ChartPlayer {
         }
     }
 
-    /// Advance one fixed step. `delivered` is the intensity the
-    /// caller computed for the previous step's curve (the sampler
-    /// records what actually left). Returns the step's curve and
-    /// any judgement resolving now. Also stages an outbound pattern
-    /// every two beats; take it with `take_pattern`.
-    pub fn advance(&mut self, chart: &ChartData, delivered: i32) -> ChartStep {
+    /// Advance one fixed step. `previous_value` is the scene
+    /// value the caller computed for the previous step's curve
+    /// (the sampler records what actually left). Returns the
+    /// step's curve and any judgement resolving now. Also stages
+    /// an outbound pattern every two beats; take it with
+    /// `take_pattern`.
+    pub fn advance(&mut self, chart: &ChartData, previous_value: f64) -> ChartStep {
         let step = self.step_in_chart;
         let beat = step / STEPS_PER_BEAT;
         let music = chart
@@ -160,7 +161,7 @@ impl ChartPlayer {
 
         // Sampling + pattern staging (B3 delivery discipline).
         if step.is_multiple_of(SAMPLE_STRIDE_STEPS) && step > 0 {
-            self.samples.push(delivered);
+            self.samples.push(previous_value);
             if self.samples.len() == PATTERN_STRENGTHS {
                 self.pending_pattern =
                     Some((std::mem::take(&mut self.samples), Self::pattern_step_ms()));
@@ -171,7 +172,7 @@ impl ChartPlayer {
     }
 
     /// Take a staged outbound pattern, if one completed.
-    pub fn take_pattern(&mut self) -> Option<(Vec<i32>, u32)> {
+    pub fn take_pattern(&mut self) -> Option<(Vec<f64>, u32)> {
         self.pending_pattern.take()
     }
 }

@@ -1,12 +1,14 @@
 //! Port of the C# `HubClockToyTests.cs` (16 cases) from
 //! `Tests/Strobe.Core.Tests` in primo `~/strobe-trackb`.
 //!
-//! A1 hub, A4 clock, and the toy intensity law. Validation: the
-//! unlock schedule, slot accounting, and the clamp arithmetic.
-//! Adversarial: no seventh app can exist, upgrades cannot precede
-//! installs, the season cannot overspend, and intensity can never
-//! exceed the tier ceiling, the player ceiling, or a switched-off
-//! master — regardless of the caller's curve value.
+//! A1 hub, A4 clock, and the toy scene-value law. Validation: the
+//! unlock schedule, slot accounting, and the tier-fraction
+//! arithmetic. Adversarial: no seventh app can exist, upgrades
+//! cannot precede installs, the season cannot overspend, and the
+//! scene value can never exceed the tier fraction or escape a
+//! switched-off master — regardless of the caller's curve value.
+//! (Ceilings below the tier fraction are ache's operator config
+//! now, enforced by refusal there, not by arithmetic here.)
 
 use strobe_core::{
     CampaignClock, CoreError, HeroineState, PhoneApp, PhoneHub, ResponseTrack, SeasonEnding,
@@ -159,33 +161,40 @@ fn campaign_clock_invalid_shape_throws() {
 
 #[test]
 fn toy_curve_master_off_always_zero() {
-    assert_eq!(
-        0,
-        ToyCurve::compute_intensity(false, 1.0, Session::MAX_TIER, 20)
-    );
-    assert_eq!(0, ToyCurve::compute_intensity(false, 0.5, 2, 20));
+    // Planted control: master off yields exactly 0.0, even for a
+    // hostile curve at full tier.
+    assert_eq!(0.0, ToyCurve::scene_value(false, 1.7, Session::MAX_TIER));
+    assert_eq!(0.0, ToyCurve::scene_value(false, 0.5, 2));
 }
 
 #[test]
 fn toy_curve_tier_zero_is_silent() {
     // Her first willing tier is the floor for any output.
-    assert_eq!(0, ToyCurve::compute_intensity(true, 1.0, 0, 20));
+    assert_eq!(0.0, ToyCurve::scene_value(true, 1.0, 0));
 }
 
 #[test]
-fn toy_curve_never_exceeds_tier_or_player_ceiling() {
-    // Tier 2 of 4 -> ceiling 10; player ceiling 7 wins.
-    assert_eq!(7, ToyCurve::compute_intensity(true, 1.0, 2, 7));
-    // Full curve, full tier, full ceiling -> full scale.
-    assert_eq!(20, ToyCurve::compute_intensity(true, 1.0, 4, 20));
-    // Half curve at tier 4 -> 10.
-    assert_eq!(10, ToyCurve::compute_intensity(true, 0.5, 4, 20));
+fn toy_curve_never_exceeds_the_tier_fraction() {
+    // Tier 2 of 4 -> fraction 0.5; a full curve yields exactly it.
+    assert_eq!(0.5, ToyCurve::scene_value(true, 1.0, 2));
+    // Full curve, full tier -> exactly 1.0, the top of the scale.
+    assert_eq!(1.0, ToyCurve::scene_value(true, 1.0, 4));
+    // Half curve at tier 4 -> 0.5.
+    assert_eq!(0.5, ToyCurve::scene_value(true, 0.5, 4));
+    // Half curve at tier 1 -> 0.125.
+    assert_eq!(0.125, ToyCurve::scene_value(true, 0.5, 1));
 }
 
 #[test]
-fn toy_curve_hostile_inputs_are_clamped_not_trusted() {
-    assert_eq!(20, ToyCurve::compute_intensity(true, 999.0, 99, 999));
-    assert_eq!(0, ToyCurve::compute_intensity(true, -5.0, 4, 20));
-    assert_eq!(0, ToyCurve::compute_intensity(true, 1.0, -3, 20));
-    assert_eq!(0, ToyCurve::compute_intensity(true, 1.0, 4, -1));
+fn toy_curve_hostile_curve_at_tier_4_yields_exactly_one() {
+    // Planted control (G1): a hostile curve of 1.7 at tier 4
+    // yields exactly 1.0. The curve clamp is Strobe's own range
+    // law; nothing in Strobe softens the result further — there
+    // is no player-ceiling parameter any more, and refusal above
+    // an operator ceiling is ache's job, not the game's.
+    assert_eq!(1.0, ToyCurve::scene_value(true, 1.7, 4));
+    assert_eq!(0.0, ToyCurve::scene_value(true, -5.0, 4));
+    assert_eq!(0.0, ToyCurve::scene_value(true, 1.0, -3));
+    // Tiers above MAX_TIER clamp to the full fraction.
+    assert_eq!(1.0, ToyCurve::scene_value(true, 1.0, 99));
 }

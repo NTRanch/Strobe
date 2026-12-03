@@ -1,7 +1,7 @@
 //! Strobe dev/ops TUI (fleet TUI programme D-1562, pattern DESIGN §D2).
 //!
 //! A developer/operator console for the Strobe Rust workspace: build,
-//! check, and boot-smoke the workspace crates, inspect bridge/core
+//! check, and boot-smoke the workspace crates, inspect ache-link/core
 //! state, and review the (empty-by-design) fleet trigger audit. This
 //! is not a player UI and adds no gameplay features.
 //!

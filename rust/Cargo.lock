@@ -5646,19 +5646,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 
 [[package]]
-name = "strobe-bridge"
-version = "0.2.0"
+name = "strobe-ache"
+version = "0.3.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "strobe-core",
 ]
 
 [[package]]
 name = "strobe-core"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "strobe-game"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bevy",
  "bevy_app",
@@ -5667,18 +5669,18 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "strobe-bridge",
+ "strobe-ache",
  "strobe-core",
 ]
 
 [[package]]
 name = "strobe-tui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crossterm",
  "ratatui",
  "serde_json",
- "strobe-bridge",
+ "strobe-ache",
  "strobe-core",
 ]
 

@@ -2,8 +2,8 @@
 //!
 //! The real facade wraps this workspace's own operations — cargo
 //! build/check of the workspace crates and the `strobe-smoke` boot
-//! smoke — through the bounded runner, and reads bridge/core state
-//! through the `strobe-bridge` / `strobe-core` libraries. The fake is
+//! smoke — through the bounded runner, and reads ache-link/core
+//! state through the `strobe-ache` / `strobe-core` libraries. The fake is
 //! in-memory, scripted, and records every call for tests.
 
 use std::collections::VecDeque;
@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use strobe_bridge::{Gate, GateConfig};
 
 use crate::runner::{RunOutcome, run_bounded};
 use crate::{ARGV_ITEMS_MAX, RUN_DEADLINE_SECS};
@@ -56,8 +55,8 @@ pub enum Target {
     Workspace,
     /// `strobe-core` only.
     Core,
-    /// `strobe-bridge` only.
-    Bridge,
+    /// `strobe-ache` only.
+    Ache,
     /// `strobe-game` only.
     Game,
     /// `strobe-tui` only.
@@ -70,7 +69,7 @@ impl Target {
         match text {
             "workspace" => Some(Self::Workspace),
             "core" | "strobe-core" => Some(Self::Core),
-            "bridge" | "strobe-bridge" => Some(Self::Bridge),
+            "ache" | "strobe-ache" => Some(Self::Ache),
             "game" | "strobe-game" => Some(Self::Game),
             "tui" | "strobe-tui" => Some(Self::Tui),
             _ => None,
@@ -81,7 +80,7 @@ impl Target {
         match self {
             Self::Workspace => "workspace",
             Self::Core => "strobe-core",
-            Self::Bridge => "strobe-bridge",
+            Self::Ache => "strobe-ache",
             Self::Game => "strobe-game",
             Self::Tui => "strobe-tui",
         }
@@ -91,7 +90,7 @@ impl Target {
         match self {
             Self::Workspace => None,
             Self::Core => Some("strobe-core"),
-            Self::Bridge => Some("strobe-bridge"),
+            Self::Ache => Some("strobe-ache"),
             Self::Game => Some("strobe-game"),
             Self::Tui => Some("strobe-tui"),
         }
@@ -100,7 +99,7 @@ impl Target {
     pub const ALL: [Self; 5] = [
         Self::Workspace,
         Self::Core,
-        Self::Bridge,
+        Self::Ache,
         Self::Game,
         Self::Tui,
     ];
@@ -216,7 +215,7 @@ pub fn staged_argv(op: OpKind, target: Target) -> Vec<String> {
 
 /// The trait the UI programs against.
 pub trait OpsFacade {
-    /// Workspace status as JSON: crates + versions, bridge/core state.
+    /// Workspace status as JSON: crates + versions, ache-link/core state.
     fn status(&mut self) -> Value;
     /// This member's own operation list as JSON (the D2 `tools()` slot;
     /// Strobe is a game workspace, not an MCP server, so these are ops).
@@ -253,18 +252,22 @@ impl RealFacade {
 fn crate_versions() -> Value {
     json!([
         {"name": "strobe-core", "version": env!("CARGO_PKG_VERSION")},
-        {"name": "strobe-bridge", "version": "0.1.0"},
+        {"name": "strobe-ache", "version": env!("CARGO_PKG_VERSION")},
         {"name": "strobe-game", "version": "0.1.0"},
         {"name": "strobe-tui", "version": env!("CARGO_PKG_VERSION")},
     ])
 }
 
-fn bridge_state_json() -> Value {
-    let gate = Gate::new(GateConfig::default());
+fn ache_link_json() -> Value {
+    // A fresh link snapshot: this console holds no live link, so
+    // the honest shape is disconnected / not streaming, with no
+    // events sent and no error.
+    let snapshot = strobe_ache::AcheToyOutput::new(strobe_ache::AcheConfig::default()).snapshot();
     json!({
-        "state": format!("{:?}", gate.state()),
-        "armed": gate.armed(),
-        "output_active": gate.output_active(),
+        "connected": snapshot.connected,
+        "streaming": snapshot.streaming,
+        "events_sent": snapshot.events_sent,
+        "last_error": snapshot.last_error,
     })
 }
 
@@ -275,7 +278,7 @@ impl OpsFacade for RealFacade {
             "member": "strobe",
             "workspace": self.workspace_root.display().to_string(),
             "crates": crate_versions(),
-            "bridge": bridge_state_json(),
+            "ache_link": ache_link_json(),
             "core_w5_parse_ok": stages,
             "last_runs": self.last.iter().map(|r| json!({
                 "op": r.op.name(), "target": r.target.name(), "succeeded": r.succeeded(),
@@ -340,7 +343,7 @@ impl OpsFacade for FakeFacade {
         json!({
             "member": "strobe", "fake": true,
             "crates": crate_versions(),
-            "bridge": bridge_state_json(),
+            "ache_link": ache_link_json(),
             "last_runs": [],
         })
     }
@@ -417,9 +420,9 @@ mod tests {
     #[test]
     fn fake_records_execute_calls() {
         let mut fake = FakeFacade::default();
-        let staged = fake.stage(OpKind::Build, Target::Bridge);
+        let staged = fake.stage(OpKind::Build, Target::Ache);
         let record = fake.execute(&staged);
         assert!(record.succeeded());
-        assert_eq!(fake.calls, vec!["execute:build:strobe-bridge"]);
+        assert_eq!(fake.calls, vec!["execute:build:strobe-ache"]);
     }
 }

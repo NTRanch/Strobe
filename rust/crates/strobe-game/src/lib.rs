@@ -1,6 +1,6 @@
 //! strobe-game — Strobe, the flagship: a fixed-FM-synth trance
 //! surface game (SPEC / SPEC-BEVY). Bevy shell over `strobe-core`,
-//! toy output through `strobe-bridge`.
+//! toy output through `strobe-ache` (ache.game/v1).
 //!
 //! The shell is headless-first this wave: the app assembles with
 //! minimal plugins, the simulation runs entirely in `FixedUpdate`

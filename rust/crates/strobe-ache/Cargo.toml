@@ -1,0 +1,11 @@
+[package]
+name = "strobe-ache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Strobe ache link: streams normalized scene values to ache over ache.game/v1 (Unix socket, one JSON object per line). Replaces the retired raw Lovense route."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+strobe-core.workspace = true

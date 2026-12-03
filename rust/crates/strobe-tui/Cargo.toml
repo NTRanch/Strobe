@@ -13,5 +13,5 @@ path = "src/main.rs"
 crossterm = "0.29"
 ratatui = "0.30"
 serde_json.workspace = true
-strobe-bridge.workspace = true
+strobe-ache.workspace = true
 strobe-core.workspace = true
