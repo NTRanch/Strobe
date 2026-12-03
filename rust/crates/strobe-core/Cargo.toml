@@ -1,6 +1,6 @@
 [package]
 name = "strobe-core"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Strobe game core: the pure Rust port of the C# Strobe.Core reference implementation (SPEC-BEVY §3.0). No engine, no IO, no clock, no RNG."

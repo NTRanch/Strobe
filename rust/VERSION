@@ -1,0 +1,5 @@
+Strobe version of record: 0.2.0 (development register, SemVer 0.x).
+The workspace version in rust/Cargo.toml [workspace.package] is the single
+source; strobe-core, strobe-game, strobe-bridge and strobe-tui all inherit
+it via version.workspace = true. Release tags name cuts of this line
+(e.g. v0.1.0-demo was the demo cut of 0.1.0).
