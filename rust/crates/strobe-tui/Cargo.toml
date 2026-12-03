@@ -1,6 +1,6 @@
 [package]
 name = "strobe-tui"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Strobe dev/ops TUI: workspace build/check/smoke console (fleet TUI pattern D2). Developer/operator console, not a player UI."
