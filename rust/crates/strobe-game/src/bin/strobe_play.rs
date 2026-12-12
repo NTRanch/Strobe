@@ -682,79 +682,101 @@ fn build_ui(snap: &Snap, ui: &Ui, data: &GameData) -> (Vec<Btn>, Vec<Line>, Vec<
                 skin: DecoSkin::Diamond,
             });
             decos.push(hairline(CX, 228.0, 620.0));
+            lines.push(line_s("ADULTS ONLY · 18+", LX, 200.0, 18.0, GOLD));
+            lines.push(line(
+                "Strobe contains explicit adult content. All characters",
+                LX,
+                175.0,
+                16.5,
+                INK,
+            ));
+            lines.push(line(
+                "depicted are adults aged 18 or older. By continuing, you",
+                LX,
+                150.0,
+                16.5,
+                INK,
+            ));
+            lines.push(line(
+                "confirm you are 18 or older — of legal age where you live.",
+                LX,
+                125.0,
+                16.5,
+                INK,
+            ));
             lines.push(line(
                 "Until you consent, the game refuses to play. Try it:",
                 LX,
-                176.0,
+                88.0,
                 19.0,
                 INK,
             ));
             lines.push(line(
                 "ask for a session and watch the refusal — that refusal",
                 LX,
-                143.0,
+                61.0,
                 19.0,
                 INK,
             ));
             lines.push(line(
                 "is the game keeping its own law.",
                 LX,
-                110.0,
+                34.0,
                 19.0,
                 INK,
             ));
             lines.push(line(
                 "Your limit: the strongest output the game may ever",
                 LX,
-                52.0,
+                -6.0,
                 19.0,
                 INK,
             ));
             lines.push(line(
                 "deliver, on a scale of 0 to 20. The demo suggests 10.",
                 LX,
-                19.0,
+                -33.0,
                 19.0,
                 INK,
             ));
             lines.push(line_s(
                 format!("Player ceiling: {}", ui.ceiling_choice),
                 LX,
-                -38.0,
+                -79.0,
                 22.0,
                 GOLD,
             ));
             lines.push(line(
                 "SURFACE is the pause. STOP (master off) zeroes output",
                 LX,
-                -100.0,
+                -121.0,
                 17.0,
                 DIM,
             ));
             lines.push(line(
                 "in the same step. Neither is ever locked or earned —",
                 LX,
-                -128.0,
+                -148.0,
                 17.0,
                 DIM,
             ));
             lines.push(line(
                 "both are live below, right now, before consent.",
                 LX,
-                -156.0,
+                -175.0,
                 17.0,
                 DIM,
             ));
             if snap.log_tail.iter().any(|l| l.contains("consent required")) {
                 decos.push(Deco {
-                    center: Vec2::new(CX, -198.0),
+                    center: Vec2::new(CX, -210.0),
                     size: Vec2::new(736.0, 44.0),
                     skin: DecoSkin::StripRefusal,
                 });
                 lines.push(line_cs(
                     "Refused: session request — consent required. As promised.",
                     CX,
-                    -198.0,
+                    -210.0,
                     17.5,
                     GOLD,
                 ));
