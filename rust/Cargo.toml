@@ -23,7 +23,7 @@ license = "Apache-2.0"
 # logic builds on the Bevy subcrates directly (app/ecs/state/time);
 # the facade is used only by the rendered boot-smoke binary behind
 # strobe-game's `render` feature.
-bevy = { version = "=0.20.0", default-features = false, features = ["2d", "default_platform"] }
+bevy = { version = "=0.20.0", default-features = false, features = ["2d", "3d", "default_platform"] }
 bevy_app = "=0.20.0"
 bevy_ecs = "=0.20.0"
 bevy_state = "=0.20.0"

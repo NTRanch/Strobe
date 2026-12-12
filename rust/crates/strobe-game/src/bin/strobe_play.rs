@@ -43,6 +43,7 @@ use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
+use bevy::gltf::GltfAssetLabel;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::window::PrimaryWindow;
@@ -358,6 +359,37 @@ impl Default for Ui {
 struct PlayData {
     data: GameData,
 }
+
+/// Marker: the 3D scene root (room + character + lights),
+/// spawned by `setup` and shown only in the consent view
+/// (Phase 1 of the 3D conversion). The 2D pass composites
+/// over it (Camera2d order 1, no clear).
+#[derive(Component)]
+struct Scene3dRoot;
+
+/// Marker: 2D stage dressing (backdrop, portrait halo,
+/// content wash) that the 3D scene replaces in the consent
+/// view only. Every consent UI element proper (headings,
+/// lines, buttons, decos) is untouched.
+#[derive(Component)]
+struct ConsentDressing;
+
+/// Marker: the 3D character root; `living_still` breathes it.
+#[derive(Component)]
+struct Char3dRoot;
+
+/// Marker: the 3D camera; `living_still` micro-drifts it.
+#[derive(Component)]
+struct Cam3d;
+
+/// The character root's authored placement (metres, Y-up):
+/// right of frame centre, before the sofa, three-quarter to
+/// the camera. The breath is applied relative to this base.
+const CHAR3D_BASE: Vec3 = Vec3::new(1.35, 0.0, -1.2);
+const CHAR3D_ROT_Y: f32 = -0.35;
+/// The 3D camera's authored eye and look target (metres).
+const CAM3D_EYE: Vec3 = Vec3::new(0.2, 1.48, 3.1);
+const CAM3D_TARGET: Vec3 = Vec3::new(0.0, 1.02, -1.4);
 
 #[derive(Resource)]
 struct FontRes {
@@ -2397,7 +2429,14 @@ fn setup(
         btns: std::collections::HashMap::new(),
     });
 
-    commands.spawn(Camera2d);
+    commands.spawn((
+        Camera2d,
+        Camera {
+            order: 1,
+            clear_color: ClearColorConfig::None,
+            ..default()
+        },
+    ));
     // The stage: backdrop, her halo, the content wash.
     commands.spawn((
         Sprite {
@@ -2406,6 +2445,7 @@ fn setup(
             ..default()
         },
         Transform::from_xyz(0.0, 0.0, -10.0),
+        ConsentDressing,
     ));
     commands.spawn((
         Sprite {
@@ -2414,6 +2454,7 @@ fn setup(
             ..default()
         },
         Transform::from_xyz(-440.0, 0.0, -9.0),
+        ConsentDressing,
     ));
     commands.spawn((
         Sprite {
@@ -2422,6 +2463,7 @@ fn setup(
             ..default()
         },
         Transform::from_xyz(CX, 4.0, -6.0),
+        ConsentDressing,
     ));
     commands.spawn((
         Sprite {
@@ -2518,6 +2560,80 @@ fn setup(
             Visibility::Hidden,
         ));
     }
+
+    // --- The 3D scene (Phase 1 of the 3D conversion) ---
+    // A real-time room + character behind the 2D UI, visible
+    // only in the consent view (see `sync_scene_vis`). The
+    // GLBs are placeholder art under their final names in
+    // assets/3d/; final art replaces them in place.
+    let room_scene = asset_server.load(GltfAssetLabel::Scene(0).from_asset("3d/room.glb"));
+    let char_scene = asset_server.load(GltfAssetLabel::Scene(0).from_asset("3d/kaisa.glb"));
+    commands.spawn((
+        Camera3d::default(),
+        Camera {
+            order: 0,
+            clear_color: ClearColorConfig::Custom(col(BG)),
+            ..default()
+        },
+        Projection::Perspective(PerspectiveProjection {
+            fov: 40.0_f32.to_radians(),
+            ..default()
+        }),
+        AmbientLight {
+            color: Color::srgb(0.50, 0.38, 0.52),
+            brightness: 230.0,
+            ..default()
+        },
+        Transform::from_translation(CAM3D_EYE).looking_at(CAM3D_TARGET, Vec3::Y),
+        Cam3d,
+    ));
+    commands
+        .spawn((Scene3dRoot, Transform::default(), Visibility::Hidden))
+        .with_children(|root| {
+            root.spawn(WorldAssetRoot(room_scene));
+            root.spawn((
+                Char3dRoot,
+                Transform::from_translation(CHAR3D_BASE)
+                    .with_rotation(Quat::from_rotation_y(CHAR3D_ROT_Y)),
+            ))
+            .with_children(|c| {
+                c.spawn(WorldAssetRoot(char_scene));
+            });
+            // One warm key from the window side (left-rear).
+            root.spawn((
+                DirectionalLight {
+                    color: Color::srgb(1.0, 0.82, 0.58),
+                    illuminance: 1800.0,
+                    shadow_maps_enabled: false,
+                    ..default()
+                },
+                Transform::from_xyz(-3.0, 2.6, -1.2).looking_at(Vec3::new(1.2, 0.9, -1.6), Vec3::Y),
+            ));
+            // A soft warm fill in front of her, between
+            // camera and character: lifts her vertex
+            // colours without washing the room.
+            root.spawn((
+                PointLight {
+                    color: Color::srgb(1.0, 0.80, 0.62),
+                    intensity: 10.0,
+                    range: 6.0,
+                    shadow_maps_enabled: false,
+                    ..default()
+                },
+                Transform::from_xyz(1.0, 1.4, 0.6),
+            ));
+            // One warm point at the lamp globe.
+            root.spawn((
+                PointLight {
+                    color: Color::srgb(1.0, 0.72, 0.42),
+                    intensity: 22.0,
+                    range: 7.0,
+                    shadow_maps_enabled: false,
+                    ..default()
+                },
+                Transform::from_xyz(2.9, 1.5, -2.2),
+            ));
+        });
 }
 
 fn cursor_world(
@@ -2818,6 +2934,13 @@ fn sync_visuals(
                 None => *vis = Visibility::Hidden,
             },
             Stage::Portrait => {
+                // In the consent view the 3D character
+                // replaces the 2D portrait and its frame.
+                if ui.view == View::Consent {
+                    *vis = Visibility::Hidden;
+                    continue;
+                }
+                *vis = Visibility::Inherited;
                 // Her breathing: a presentation-layer
                 // transform of the still portrait (reported
                 // as such — it is not character animation;
@@ -2882,6 +3005,61 @@ fn sync_visuals(
             },
             _ => {}
         }
+    }
+}
+
+/// The scene/dressing visibility query, factored for
+/// clippy's complexity cap (the TextStageQuery pattern).
+type SceneVisQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Visibility, Has<Scene3dRoot>),
+    Or<(With<Scene3dRoot>, With<ConsentDressing>)>,
+>;
+
+/// Consent-view gating for the 3D conversion: the 3D scene
+/// root is visible only while the consent view is active,
+/// and the 2D stage dressing (backdrop, halo, wash) is
+/// visible only while it is not. (The portrait sprite is
+/// gated in `sync_visuals`, with the rest of the stage.)
+fn sync_scene_vis(ui: Res<Ui>, mut q: SceneVisQuery) {
+    let consent = ui.view == View::Consent;
+    for (mut vis, is_scene) in &mut q {
+        let want = if is_scene == consent {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *vis != want {
+            *vis = want;
+        }
+    }
+}
+
+/// The living still: while the consent view is active, the
+/// character breathes (a 4.2 s cycle, millimetres of lift)
+/// and the camera micro-drifts (a 20 s sway, ±0.02 rad).
+/// Nothing else moves; outside the consent view the 3D
+/// scene is hidden and this system does nothing.
+fn living_still(
+    time: Res<Time>,
+    ui: Res<Ui>,
+    mut char_q: Query<&mut Transform, With<Char3dRoot>>,
+    mut cam_q: Query<&mut Transform, (With<Cam3d>, Without<Char3dRoot>)>,
+) {
+    if ui.view != View::Consent {
+        return;
+    }
+    let t = time.elapsed_secs();
+    let breath = (t * std::f32::consts::TAU / 4.2).sin();
+    for mut tr in &mut char_q {
+        tr.translation.y = CHAR3D_BASE.y + breath * 0.006;
+        tr.scale.y = 1.0 + breath * 0.004;
+    }
+    let drift = (t * std::f32::consts::TAU / 20.0).sin() * 0.02;
+    for mut tr in &mut cam_q {
+        *tr = Transform::from_translation(CAM3D_EYE).looking_at(CAM3D_TARGET, Vec3::Y);
+        tr.rotate_y(drift);
     }
 }
 
@@ -3036,7 +3214,17 @@ fn main() {
     app.insert_resource(Pending::default());
     app.insert_resource(UiModel::default());
     app.add_systems(Startup, setup);
-    app.add_systems(Update, (handle_pointer, drive_sim, sync_visuals, on_exit));
+    app.add_systems(
+        Update,
+        (
+            handle_pointer,
+            drive_sim,
+            sync_visuals,
+            sync_scene_vis,
+            living_still,
+            on_exit,
+        ),
+    );
     let exit = app.run();
     println!("strobe-play: exit: {exit:?}");
     if !matches!(exit, AppExit::Success) {
