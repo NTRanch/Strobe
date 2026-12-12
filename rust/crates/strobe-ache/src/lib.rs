@@ -17,6 +17,11 @@
 //! increasing per source. Strobe emits only `set` events for the
 //! single event name [`EVENT_NAME`].
 //!
+//! Platform note: the transport is a Unix socket, so the
+//! link exists only on unix; elsewhere the worker runs with
+//! no transport and reports the link unavailable, exactly as
+//! it does on a unix host with no daemon listening.
+//!
 //! Stop discipline mirrors the retired bridge worker: a stop
 //! (a zero `set` event) jumps queued level events in the worker's
 //! drain, and a local mirror closes in the calling step — after
@@ -26,7 +31,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(unix)]
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -131,6 +138,7 @@ impl Shared {
     }
 }
 
+#[cfg(unix)]
 fn run_worker(receiver: Receiver<WorkerMessage>, socket_path: PathBuf, shared: Arc<Shared>) {
     let mut stream: Option<UnixStream> = None;
     let mut events_sent: u64 = 0;
@@ -202,9 +210,58 @@ fn run_worker(receiver: Receiver<WorkerMessage>, socket_path: PathBuf, shared: A
     }
 }
 
+/// The error the link reports where there is no transport.
+#[cfg(not(unix))]
+const PLATFORM_ERROR: &str =
+    "ache link unavailable: unix sockets are not supported on this platform";
+
+/// The worker on platforms without Unix sockets: ache's game
+/// socket is a Unix socket, so there is no transport to reach
+/// — every connect and send fails the way it does on a unix
+/// host with no daemon listening (the error is published, the
+/// mirror closes, level sends drop). The drain discipline —
+/// batching, stop priority, epoch and mirror checks — is the
+/// unix worker's own.
+#[cfg(not(unix))]
+fn run_worker(receiver: Receiver<WorkerMessage>, _socket_path: PathBuf, shared: Arc<Shared>) {
+    let mut last_error: Option<String> = None;
+    'outer: while let Ok(first) = receiver.recv() {
+        let mut batch = vec![first];
+        while let Ok(extra) = receiver.try_recv() {
+            batch.push(extra);
+        }
+        batch.sort_by_key(|message| !is_stop_priority(message));
+        for message in batch {
+            match message {
+                WorkerMessage::Shutdown => break 'outer,
+                WorkerMessage::Connect => {
+                    last_error = Some(PLATFORM_ERROR.to_string());
+                    shared.mirror_open.store(false, Ordering::SeqCst);
+                }
+                WorkerMessage::Disconnect => {}
+                WorkerMessage::Level { epoch, .. } => {
+                    if epoch != shared.epoch.load(Ordering::SeqCst) {
+                        continue; // queued before a stop: dead.
+                    }
+                    if !shared.mirror_open.load(Ordering::SeqCst) {
+                        continue; // mirror closed since queueing.
+                    }
+                    last_error = Some(PLATFORM_ERROR.to_string());
+                    shared.mirror_open.store(false, Ordering::SeqCst);
+                }
+                WorkerMessage::Stop { .. } => {
+                    last_error = Some(PLATFORM_ERROR.to_string());
+                }
+            }
+        }
+        shared.publish(false, 0, last_error.clone());
+    }
+}
+
 /// Ensure a stream, then write one line. On any failure the
 /// stream is dropped (reconnect is lazy, on a later send) and
 /// `false` is returned so the caller closes the mirror.
+#[cfg(unix)]
 fn send_line(
     stream: &mut Option<UnixStream>,
     socket_path: &PathBuf,
