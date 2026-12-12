@@ -232,7 +232,6 @@ struct Snap {
     tier_fraction: f64,
     aftercare_gate: bool,
     summary: Option<SummaryView>,
-    ceiling: i32,
     master_on: bool,
     analytics_on: bool,
     log_len: usize,
@@ -266,7 +265,6 @@ impl Default for Snap {
             tier_fraction: 0.0,
             aftercare_gate: false,
             summary: None,
-            ceiling: 20,
             master_on: false,
             analytics_on: true,
             log_len: 0,
@@ -283,7 +281,6 @@ impl Default for Snap {
 #[derive(Resource)]
 struct Ui {
     view: View,
-    ceiling_choice: i32,
     practice: Option<PracticeStep>,
     practice_done: bool,
     chapter_done: bool,
@@ -329,7 +326,6 @@ impl Default for Ui {
     fn default() -> Self {
         Ui {
             view: View::Welcome,
-            ceiling_choice: 10,
             practice: None,
             practice_done: false,
             chapter_done: false,
@@ -404,9 +400,7 @@ struct FontRes {
 #[derive(Clone, PartialEq)]
 enum Act {
     Begin,
-    TrySession,
     Consent,
-    Ceiling(i32),
     Nav(Screen),
     RequestSession,
     PracticeStart,
@@ -674,8 +668,6 @@ fn build_ui(snap: &Snap, ui: &Ui, data: &GameData) -> (Vec<Btn>, Vec<Line>, Vec<
             // accent (segment widths measured from the face).
             lines.push(line_dl("FIRST: ", -98.0, 264.0, 34.0, INK));
             lines.push(line_dl("CONSENT", 21.1, 264.0, 34.0, GOLD));
-            lines.push(line_dl(", AND YOUR ", 194.9, 264.0, 34.0, INK));
-            lines.push(line_dl("LIMIT", 417.7, 264.0, 34.0, GOLD));
             decos.push(Deco {
                 center: Vec2::new(-128.0, 264.0),
                 size: Vec2::new(18.0, 18.0),
@@ -705,65 +697,23 @@ fn build_ui(snap: &Snap, ui: &Ui, data: &GameData) -> (Vec<Btn>, Vec<Line>, Vec<
                 INK,
             ));
             lines.push(line(
-                "Until you consent, the game refuses to play. Try it:",
-                LX,
-                88.0,
-                19.0,
-                INK,
-            ));
-            lines.push(line(
-                "ask for a session and watch the refusal — that refusal",
-                LX,
-                61.0,
-                19.0,
-                INK,
-            ));
-            lines.push(line(
-                "is the game keeping its own law.",
-                LX,
-                34.0,
-                19.0,
-                INK,
-            ));
-            lines.push(line(
-                "Your limit: the strongest output the game may ever",
-                LX,
-                -6.0,
-                19.0,
-                INK,
-            ));
-            lines.push(line(
-                "deliver, on a scale of 0 to 20. The demo suggests 10.",
-                LX,
-                -33.0,
-                19.0,
-                INK,
-            ));
-            lines.push(line_s(
-                format!("Player ceiling: {}", ui.ceiling_choice),
-                LX,
-                -79.0,
-                22.0,
-                GOLD,
-            ));
-            lines.push(line(
                 "SURFACE is the pause. STOP (master off) zeroes output",
                 LX,
-                -121.0,
+                -6.0,
                 17.0,
                 DIM,
             ));
             lines.push(line(
                 "in the same step. Neither is ever locked or earned —",
                 LX,
-                -148.0,
+                -33.0,
                 17.0,
                 DIM,
             ));
             lines.push(line(
                 "both are live below, right now, before consent.",
                 LX,
-                -175.0,
+                -60.0,
                 17.0,
                 DIM,
             ));
@@ -781,22 +731,6 @@ fn build_ui(snap: &Snap, ui: &Ui, data: &GameData) -> (Vec<Btn>, Vec<Line>, Vec<
                     GOLD,
                 ));
             }
-            btns.push(btn_h(
-                "try",
-                "Try: listen together",
-                (COL_L, -258.0, BTN_W, 50.0),
-                Act::TrySession,
-                Tone::Normal,
-            ));
-            // One toggle button, kept clear (in x) of the safety
-            // cluster that owns the bottom-right from y = -296 down.
-            btns.push(btn_h(
-                "ceiltoggle",
-                format!("Ceiling: {} (tap to switch)", ui.ceiling_choice),
-                (-43.0, -314.0, 250.0, 38.0),
-                Act::Ceiling(if ui.ceiling_choice == 10 { 20 } else { 10 }),
-                Tone::Normal,
-            ));
             btns.push(btn_h(
                 "consent",
                 "I consent",
@@ -1181,16 +1115,6 @@ fn build_game_ui(
             ));
             lines.push(line(
                 format!(
-                    "Player ceiling: {} (retired — governed by the ache operator config)",
-                    snap.ceiling
-                ),
-                LX,
-                118.0,
-                18.0,
-                INK,
-            ));
-            lines.push(line(
-                format!(
                     "Toy master switch: {}",
                     if snap.master_on { "ON" } else { "OFF" }
                 ),
@@ -1208,24 +1132,6 @@ fn build_game_ui(
                 50.0,
                 18.0,
                 INK,
-            ));
-            btns.push(btn(
-                "ceil10",
-                "Ceiling 10",
-                COL_L - 86.0,
-                -36.0,
-                164.0,
-                Act::Ceiling(10),
-                Tone::Normal,
-            ));
-            btns.push(btn(
-                "ceil20",
-                "Ceiling 20",
-                COL_L + 86.0,
-                -36.0,
-                164.0,
-                Act::Ceiling(20),
-                Tone::Normal,
             ));
             btns.push(btn(
                 "master",
@@ -1721,22 +1627,9 @@ fn do_answer(sim: &mut SimHandle, ui: &mut Ui, data: &GameData) {
 fn apply_act(act: Act, sim: &mut SimHandle, ui: &mut Ui, exit: &mut MessageWriter<AppExit>) {
     match act {
         Act::Begin => ui.view = View::Consent,
-        Act::TrySession => push(sim, SimInput::RequestSession),
         Act::Consent => {
-            push(
-                sim,
-                SimInput::SetPlayerCeiling {
-                    ceiling: ui.ceiling_choice,
-                },
-            );
             push(sim, SimInput::GiveConsent);
             ui.view = View::Game;
-        }
-        Act::Ceiling(value) => {
-            ui.ceiling_choice = value;
-            if ui.view == View::Game {
-                push(sim, SimInput::SetPlayerCeiling { ceiling: value });
-            }
         }
         Act::Nav(screen) => push(sim, SimInput::Navigate { screen }),
         Act::RequestSession => push(sim, SimInput::RequestSession),
@@ -1792,7 +1685,6 @@ fn refresh_snap(sim: &SimHandle, snap: &mut Snap, ui: &mut Ui, data: &GameData) 
     snap.tier_fraction = core.readout.tier_fraction;
     snap.aftercare_gate = core.aftercare_gate;
     snap.summary = core.last_summary;
-    snap.ceiling = core.settings.player_ceiling;
     snap.master_on = core.settings.toy_master_on;
     snap.analytics_on = core.settings.analytics_enabled;
     snap.season_over = core.clock.season_over();
@@ -2735,9 +2627,6 @@ fn autoplay_step(
             }
         }
         View::Consent => {
-            if t > 1.4 {
-                fire(ui, 1, pending, Act::TrySession);
-            }
             if t > 3.8 {
                 fire(ui, 2, pending, Act::Consent);
             }
