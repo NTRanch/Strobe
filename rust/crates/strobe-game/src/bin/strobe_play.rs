@@ -9,16 +9,22 @@
 //! player's actual press offset, compensated by a fixed
 //! render lag of one judgement window (see `RENDER_LAG_STEPS`).
 //!
-//! Demo boundary (D-181 mapping, stated explicitly): Strobe
-//! has no formal chapter divisions. Vivienne's route is six
-//! stage-scenes (stories/01-vivienne.md); the first complete
-//! narrative arc is Stage 0 (Unaware — "The Voice in the
-//! Walls", Scene 1) resolving into Stage 1 (Curious — the
-//! first spark). Mechanically that is the first banked clear:
-//! `Progression` thresholds [1, 3, 6, 10, 15] put Curious at
-//! clear #1. The guided demo therefore ends — end card — on
-//! the first stage advance, Unaware → Curious, with the Feed
-//! unlock shown. Free play continues after the card.
+//! Demo boundary (D-181 mapping, as amended by the Owner
+//! ruling of 2026-12-12 04:00 PT): Strobe has no formal
+//! chapter divisions. Vivienne's route is six stage-scenes
+//! (stories/01-vivienne.md); the first complete narrative
+//! arc is Stage 0 (Unaware — "The Voice in the Walls",
+//! Scene 1) resolving into Stage 1 (Curious — the first
+//! spark). `Progression` thresholds [1, 3, 6, 10, 15] put
+//! Curious at clear #1. The guided loop runs: consent, the
+//! guided practice of the exits, Session A (the first full
+//! session; its banked clear is the stage advance, Unaware
+//! → Curious, and the Feed unlock), Session B (the session
+//! that advance unlocks), and only then the end card —
+//! the boundary. There is no standing hub session entry:
+//! practice completes into Session A as its next step, and
+//! each session's end opens the next. Free play continues
+//! after the card.
 //!
 //! Safety posture is the sim's own (U5): consent gates play
 //! inputs and never safety inputs; SURFACE and STOP (master
@@ -845,6 +851,28 @@ fn build_ui(snap: &Snap, ui: &Ui, data: &GameData) -> (Vec<Btn>, Vec<Line>, Vec<
     (btns, lines, decos)
 }
 
+/// The hub's session entry for the guided loop's current
+/// step (Owner ruling 2026-12-12: no standing "listen
+/// together" entry — practice completes into Session A,
+/// Session A unlocks Session B, Session B ends at the
+/// card). `None` while practice is still the next step,
+/// while a session is open, and in the moment between
+/// Session B banking and the card. The step is read from
+/// the banked clears, so a restored save re-enters the
+/// loop at its own step even though the practice flag
+/// itself is presentation-side and starts fresh.
+fn hub_session_entry(ui: &Ui, snap: &Snap) -> Option<(&'static str, &'static str)> {
+    if snap.in_session {
+        return None;
+    }
+    match snap.clears {
+        0 if ui.practice_done => Some(("session-a", "Begin Session A")),
+        1 => Some(("session-b", "Begin Session B")),
+        2.. if ui.end_card_seen => Some(("session-free", "Request a session (free play)")),
+        _ => None,
+    }
+}
+
 fn build_game_ui(
     snap: &Snap,
     ui: &Ui,
@@ -908,15 +936,21 @@ fn build_game_ui(
                     Tone::Guide,
                 ));
             }
-            btns.push(btn(
-                "listen",
-                data.line_text("ui.session.request").to_string(),
-                COL_R,
-                84.0,
-                BTN_W,
-                Act::RequestSession,
-                Tone::Guide,
-            ));
+            // The session entry is the loop's current step,
+            // never a standing menu item: Session A once
+            // practice is done, Session B once A has banked,
+            // a plain request in free play after the card.
+            if let Some((id, label)) = hub_session_entry(ui, snap) {
+                btns.push(btn(
+                    id,
+                    label,
+                    COL_R,
+                    84.0,
+                    BTN_W,
+                    Act::RequestSession,
+                    Tone::Guide,
+                ));
+            }
             let apps = [
                 (PhoneApp::Status, Screen::Status, "nav-status"),
                 (PhoneApp::Feed, Screen::Feed, "nav-feed"),
@@ -953,14 +987,30 @@ fn build_game_ui(
             ));
             if ui.practice_done && snap.clears == 0 {
                 lines.push(line(
-                    "Exits practiced. When you're ready: listen together.",
+                    "Exits practiced. The lesson is over — Session A is the song itself.",
                     LX,
                     -204.0,
                     18.0,
                     GOLD,
                 ));
             }
-            if snap.clears >= 1 && !ui.end_card_seen {
+            if snap.clears == 1 && !ui.end_card_seen {
+                lines.push(line(
+                    "Session A is banked: she is Curious, and the Feed",
+                    LX,
+                    -188.0,
+                    18.0,
+                    GOLD,
+                ));
+                lines.push(line(
+                    "is open on her phone. Session B is unlocked.",
+                    LX,
+                    -219.0,
+                    18.0,
+                    GOLD,
+                ));
+            }
+            if snap.clears >= 2 && !ui.end_card_seen {
                 lines.push(line(
                     "The chapter is complete — the demo card is waiting.",
                     LX,
@@ -1796,9 +1846,10 @@ fn refresh_snap(sim: &SimHandle, snap: &mut Snap, ui: &mut Ui, data: &GameData) 
         }
     }
 
-    // Chapter boundary (D-181): first clear banked, stage
-    // advanced past Unaware, player back at the hub.
-    if !ui.chapter_done && snap.clears >= 1 && snap.stage != W5Stage::Unaware {
+    // Chapter boundary (D-181 as amended 2026-12-12):
+    // Session B banked (the second clear), stage advanced
+    // past Unaware, player back at the hub.
+    if !ui.chapter_done && snap.clears >= 2 && snap.stage != W5Stage::Unaware {
         ui.chapter_done = true;
     }
     if ui.chapter_done
@@ -2636,7 +2687,9 @@ fn autoplay_step(
             Screen::Hub => {
                 if !ui.practice_done && snap.clears == 0 && t > 1.4 {
                     fire(ui, 1, pending, Act::PracticeStart);
-                } else if ui.practice_done && snap.clears == 0 && t > 1.4 {
+                } else if snap.clears < 2 && t > 1.4 {
+                    // The loop's current entry: Session A
+                    // after practice, Session B after A.
                     fire(ui, 1, pending, Act::RequestSession);
                 }
             }
@@ -3140,5 +3193,117 @@ fn main() {
     println!("strobe-play: exit: {exit:?}");
     if !matches!(exit, AppExit::Success) {
         std::process::exit(1);
+    }
+}
+
+// ----------------------------------------------------------------
+// Tests: the guided loop's hub model (Owner ruling
+// 2026-12-12 — the hub carries no standing session entry;
+// the loop's current step gates what the hub offers).
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data() -> GameData {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/data");
+        GameData::load(&dir).expect("the authored data loads")
+    }
+
+    fn hub_snap(clears: i32) -> Snap {
+        Snap {
+            screen: Screen::Hub,
+            consent: true,
+            clears,
+            ..Snap::default()
+        }
+    }
+
+    fn game_ui(practice_done: bool, end_card_seen: bool) -> Ui {
+        Ui {
+            view: View::Game,
+            practice_done,
+            end_card_seen,
+            ..Ui::default()
+        }
+    }
+
+    fn hub_btns(ui: &Ui, snap: &Snap) -> Vec<Btn> {
+        let (btns, _, _) = build_ui(snap, ui, &data());
+        btns
+    }
+
+    #[test]
+    fn hub_before_practice_offers_practice_and_no_session_entry() {
+        let ui = game_ui(false, false);
+        let btns = hub_btns(&ui, &hub_snap(0));
+        assert!(btns.iter().any(|b| b.act == Act::PracticeStart));
+        assert!(!btns.iter().any(|b| b.act == Act::RequestSession));
+    }
+
+    #[test]
+    fn hub_after_practice_offers_session_a() {
+        let ui = game_ui(true, false);
+        let btns = hub_btns(&ui, &hub_snap(0));
+        let entry = btns
+            .iter()
+            .find(|b| b.id == "session-a")
+            .expect("the Session A entry is offered");
+        assert!(entry.act == Act::RequestSession);
+        assert!(!btns.iter().any(|b| b.act == Act::PracticeStart));
+    }
+
+    #[test]
+    fn hub_after_session_a_offers_session_b() {
+        // Practice state is presentation-side and starts
+        // fresh on a restored save; the step is read from
+        // the banked clears, so both flag states offer B.
+        for practice_done in [false, true] {
+            let ui = game_ui(practice_done, false);
+            let btns = hub_btns(&ui, &hub_snap(1));
+            let entry = btns
+                .iter()
+                .find(|b| b.id == "session-b")
+                .expect("the Session B entry is offered");
+            assert!(entry.act == Act::RequestSession);
+        }
+    }
+
+    #[test]
+    fn hub_before_the_card_offers_no_entry_after_session_b() {
+        let ui = game_ui(true, false);
+        let btns = hub_btns(&ui, &hub_snap(2));
+        assert!(!btns.iter().any(|b| b.act == Act::RequestSession));
+    }
+
+    #[test]
+    fn hub_free_play_after_the_card_offers_a_session_entry() {
+        let ui = game_ui(true, true);
+        let btns = hub_btns(&ui, &hub_snap(2));
+        let entry = btns
+            .iter()
+            .find(|b| b.id == "session-free")
+            .expect("the free-play entry is offered");
+        assert!(entry.act == Act::RequestSession);
+    }
+
+    #[test]
+    fn no_hub_state_offers_a_listen_together_entry() {
+        for (practice_done, clears, end_card_seen) in [
+            (false, 0, false),
+            (true, 0, false),
+            (false, 1, false),
+            (true, 1, false),
+            (true, 2, false),
+            (true, 2, true),
+            (true, 5, true),
+        ] {
+            let ui = game_ui(practice_done, end_card_seen);
+            let btns = hub_btns(&ui, &hub_snap(clears));
+            assert!(
+                !btns.iter().any(|b| b.label == "Listen together"),
+                "clears={clears} practice_done={practice_done} end_card_seen={end_card_seen}"
+            );
+        }
     }
 }
