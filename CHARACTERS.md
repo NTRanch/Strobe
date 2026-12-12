@@ -10,11 +10,33 @@ braids, LUMENET badges. None of that exists here. The Strobe cast are
 adult women in civilian lives, and their signatures come from their
 professions and desires.
 
-Anchors are invariant *within* Strobe (rule D1): the same face, natural
+~~Anchors are invariant *within* Strobe (rule D1): the same face, natural
 eye color, and hair color at Stage 0 and Stage 5. Transformation is
 carried by styling, hair *arrangement* (never color), makeup, wardrobe,
 expression, and bearing. End-state portraits add the game's signature
-heart pupils; natural iris color always shows through.
+heart pupils; natural iris color always shows through.~~
+**(Struck 2026-12-11 — superseded by the D1 amendment immediately
+below; Owner ruling 2026-12-11 21:01 PT.)**
+
+**Rule D1 as amended (Owner ruling, 2026-12-11):** a heroine's hair
+and eye colour *follow her canon assets*. Her governing Begin→End
+portrait pair (keeper portraits govern, per the 2026-12-01 ruling)
+defines her lawful colour states, and a corruption ladder may grade
+between her own canon states. Colour is no longer a single fixed
+anchor; identity is carried by the canon pair. What survives of the
+original rule: the face is invariant; styling, arrangement, makeup,
+wardrobe, expression, and bearing still carry transformation; and
+colours present in *neither* of her portraits remain unlawful for
+her — no invented palettes, and no borrowing another heroine's
+colours: a graded state must be traceable to her own End canon.
+End-state portraits add the game's signature heart pupils; natural
+iris color always shows through. The table below records each
+heroine's Begin (Stage 0) hair and eye colours; her End colours are
+of record in her End portrait. Build lanes verify D1 against the
+canon pair, not against one fixed colour. (The ruling overruled
+Pax's recommendation to instead re-express the one deviating ladder
+D1-clean; the Owner's stated ground: "so we can have the girls match
+their assets/canon.")
 
 | Heroine | Age | Hair (color / style) | Eyes | The Light Show slot she replaces — and the difference |
 |---------|----:|----------------------|------|--------------------------------------------------------|
