@@ -42,6 +42,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::window::PrimaryWindow;
@@ -82,10 +83,7 @@ fn col(hex: u32) -> Color {
 }
 const BG: u32 = 0x14090f;
 const PANEL: u32 = 0x26121e;
-const PANEL_EDGE: u32 = 0x53304a;
 const BTN: u32 = 0x3a1f31;
-const BTN_HOVER: u32 = 0x57304a;
-const BTN_GUIDE: u32 = 0x6d2a4e;
 const BTN_SAFETY: u32 = 0x7a1f2b;
 const INK: u32 = 0xf3e9f2;
 const DIM: u32 = 0xb9a3b5;
@@ -363,8 +361,9 @@ struct PlayData {
 
 #[derive(Resource)]
 struct FontRes {
+    display: Handle<Font>,
     regular: Handle<Font>,
-    bold: Handle<Font>,
+    semibold: Handle<Font>,
 }
 
 // ----------------------------------------------------------------
@@ -412,6 +411,7 @@ enum Tone {
 const BTN_POOL: usize = 18;
 const LINE_POOL: usize = 22;
 const NOTE_POOL: usize = 8;
+const DECO_POOL: usize = 8;
 
 /// One marker for every pooled stage entity, so the sync
 /// system needs exactly two queries (sprites, texts) and no
@@ -423,6 +423,7 @@ enum Stage {
     Line(usize),
     Note(usize),
     Lane(usize),
+    Deco(usize),
     Portrait,
 }
 
@@ -435,11 +436,21 @@ fn btn(
     act: Act,
     tone: Tone,
 ) -> Btn {
+    btn_h(id, label, (x, y, w, 46.0), act, tone)
+}
+
+fn btn_h(
+    id: &'static str,
+    label: impl Into<String>,
+    area: (f32, f32, f32, f32),
+    act: Act,
+    tone: Tone,
+) -> Btn {
     Btn {
         id,
         label: label.into(),
-        center: Vec2::new(x, y),
-        size: Vec2::new(w, 46.0),
+        center: Vec2::new(area.0, area.1),
+        size: Vec2::new(area.2, area.3),
         act,
         tone,
     }
@@ -448,13 +459,23 @@ fn btn(
 // ----------------------------------------------------------------
 // The UI model
 
+/// Which face a line is set in (presentation pass: Montserrat
+/// Bold for headings, Source Sans 3 for body, its semibold
+/// for emphasis and button labels).
+#[derive(Clone, Copy, PartialEq)]
+enum Face {
+    Body,
+    Semi,
+    Display,
+}
+
 #[derive(Clone)]
 struct Line {
     text: String,
     pos: Vec2,
     size: f32,
     color: u32,
-    bold: bool,
+    face: Face,
     centered: bool,
 }
 
@@ -464,293 +485,353 @@ fn line(text: impl Into<String>, x: f32, y: f32, size: f32, color: u32) -> Line 
         pos: Vec2::new(x, y),
         size,
         color,
-        bold: false,
+        face: Face::Body,
         centered: false,
     }
 }
 
-fn line_c(text: impl Into<String>, x: f32, y: f32, size: f32, color: u32, bold: bool) -> Line {
+fn line_s(text: impl Into<String>, x: f32, y: f32, size: f32, color: u32) -> Line {
     Line {
-        text: text.into(),
-        pos: Vec2::new(x, y),
-        size,
-        color,
-        bold,
-        centered: true,
+        face: Face::Semi,
+        ..line(text, x, y, size, color)
     }
 }
 
-/// Right-panel text origin.
-const TX: f32 = -52.0;
-/// Button columns in the right panel.
-const COL_L: f32 = 88.0;
-const COL_R: f32 = 448.0;
-const BTN_W: f32 = 330.0;
-
-fn stage_line(snap: &Snap) -> String {
-    format!(
-        "Vivienne — Stage {} · {}",
-        snap.stage.discriminant(),
-        stage_name(snap.stage)
-    )
+fn line_c(text: impl Into<String>, x: f32, y: f32, size: f32, color: u32) -> Line {
+    Line {
+        centered: true,
+        ..line(text, x, y, size, color)
+    }
 }
 
-fn build_ui(snap: &Snap, ui: &Ui, data: &GameData) -> (Vec<Btn>, Vec<Line>) {
+fn line_cs(text: impl Into<String>, x: f32, y: f32, size: f32, color: u32) -> Line {
+    Line {
+        face: Face::Semi,
+        centered: true,
+        ..line(text, x, y, size, color)
+    }
+}
+
+/// A display-face line, centred (view headings).
+fn line_d(text: impl Into<String>, x: f32, y: f32, size: f32, color: u32) -> Line {
+    Line {
+        face: Face::Display,
+        centered: true,
+        ..line(text, x, y, size, color)
+    }
+}
+
+/// A display-face line, left-aligned (in-game headers).
+fn line_dl(text: impl Into<String>, x: f32, y: f32, size: f32, color: u32) -> Line {
+    Line {
+        face: Face::Display,
+        ..line(text, x, y, size, color)
+    }
+}
+
+/// A decorative sprite (hairline rule, inset strip) placed
+/// by the UI model alongside buttons and lines.
+#[derive(Clone, Copy, PartialEq)]
+enum DecoSkin {
+    Hairline,
+    StripRefusal,
+    StripReadout,
+    Diamond,
+    Circle,
+    BarBg,
+    BarFill,
+}
+
+#[derive(Clone)]
+struct Deco {
+    center: Vec2,
+    size: Vec2,
+    skin: DecoSkin,
+}
+
+fn hairline(x: f32, y: f32, w: f32) -> Deco {
+    Deco {
+        center: Vec2::new(x, y),
+        size: Vec2::new(w, 3.0),
+        skin: DecoSkin::Hairline,
+    }
+}
+
+/// Content-zone geometry (presentation pass): her portrait
+/// bleeds down the left ~410 px; everything else lives in
+/// the washed content zone to its right.
+const LX: f32 = -168.0;
+/// Content-zone centre (centred headings, hairlines).
+const CX: f32 = 208.0;
+/// Button columns in the content zone.
+const COL_L: f32 = 0.0;
+const COL_R: f32 = 368.0;
+const BTN_W: f32 = 336.0;
+
+fn stage_prefix(snap: &Snap) -> String {
+    format!("Vivienne — Stage {} · ", snap.stage.discriminant())
+}
+
+fn build_ui(snap: &Snap, ui: &Ui, data: &GameData) -> (Vec<Btn>, Vec<Line>, Vec<Deco>) {
     let mut btns: Vec<Btn> = Vec::new();
     let mut lines: Vec<Line> = Vec::new();
+    let mut decos: Vec<Deco> = Vec::new();
     match ui.view {
         View::Welcome => {
-            lines.push(line_c("HYPNOSYNC", 268.0, 218.0, 44.0, GOLD, true));
-            lines.push(line_c(
-                "STROBE — a demo in one chapter",
-                268.0,
-                168.0,
-                22.0,
-                INK,
-                false,
-            ));
+            lines.push(line_d("HYPNOSYNC", CX, 238.0, 60.0, INK));
+            decos.push(Deco {
+                center: Vec2::new(-26.0, 238.0),
+                size: Vec2::new(18.0, 18.0),
+                skin: DecoSkin::Diamond,
+            });
+            decos.push(hairline(CX, 196.0, 520.0));
+            lines.push(line_s("STROBE", 65.5, 158.0, 20.0, GOLD));
+            lines.push(line_s(" — a demo in one chapter", 135.3, 158.0, 20.0, INK));
             lines.push(line(
                 "Vivienne sang for rooms that adored her from a careful",
-                TX,
-                108.0,
+                LX,
+                96.0,
                 19.0,
                 INK,
             ));
             lines.push(line(
                 "distance. This demo is her first chapter: the night the",
-                TX,
-                78.0,
+                LX,
+                63.0,
                 19.0,
                 INK,
             ));
             lines.push(line(
                 "walls themselves start listening back.",
-                TX,
-                48.0,
+                LX,
+                30.0,
                 19.0,
                 INK,
             ));
             lines.push(line(
                 "Light, rhythm, timing — and her, on screen, the whole way.",
-                TX,
-                -2.0,
+                LX,
+                -24.0,
                 19.0,
                 DIM,
             ));
             lines.push(line(
                 "The exits are taught before the entrance. Consent first,",
-                TX,
-                -52.0,
+                LX,
+                -70.0,
                 19.0,
                 DIM,
             ));
             lines.push(line(
                 "always. Nothing here can surprise you.",
-                TX,
-                -82.0,
+                LX,
+                -103.0,
                 19.0,
                 DIM,
             ));
-            btns.push(btn(
+            btns.push(btn_h(
                 "begin",
                 "Begin",
-                COL_R,
-                -170.0,
-                BTN_W,
+                (CX, -190.0, 340.0, 52.0),
                 Act::Begin,
                 Tone::Guide,
             ));
         }
         View::Consent => {
-            lines.push(line_c(
-                "FIRST: CONSENT, AND YOUR LIMIT",
-                268.0,
-                218.0,
-                30.0,
-                GOLD,
-                true,
-            ));
+            // The heading, segmented so its keywords carry the
+            // accent (segment widths measured from the face).
+            lines.push(line_dl("FIRST: ", -98.0, 264.0, 34.0, INK));
+            lines.push(line_dl("CONSENT", 21.1, 264.0, 34.0, GOLD));
+            lines.push(line_dl(", AND YOUR ", 194.9, 264.0, 34.0, INK));
+            lines.push(line_dl("LIMIT", 417.7, 264.0, 34.0, GOLD));
+            decos.push(Deco {
+                center: Vec2::new(-128.0, 264.0),
+                size: Vec2::new(18.0, 18.0),
+                skin: DecoSkin::Diamond,
+            });
+            decos.push(hairline(CX, 228.0, 620.0));
             lines.push(line(
                 "Until you consent, the game refuses to play. Try it:",
-                TX,
-                158.0,
+                LX,
+                176.0,
                 19.0,
                 INK,
             ));
             lines.push(line(
                 "ask for a session and watch the refusal — that refusal",
-                TX,
-                128.0,
+                LX,
+                143.0,
                 19.0,
                 INK,
             ));
             lines.push(line(
                 "is the game keeping its own law.",
-                TX,
-                98.0,
+                LX,
+                110.0,
                 19.0,
                 INK,
             ));
             lines.push(line(
                 "Your limit: the strongest output the game may ever",
-                TX,
-                48.0,
+                LX,
+                52.0,
                 19.0,
                 INK,
             ));
             lines.push(line(
                 "deliver, on a scale of 0 to 20. The demo suggests 10.",
-                TX,
-                18.0,
+                LX,
+                19.0,
                 19.0,
                 INK,
             ));
-            lines.push(line(
+            lines.push(line_s(
                 format!("Player ceiling: {}", ui.ceiling_choice),
-                TX,
-                -32.0,
+                LX,
+                -38.0,
                 22.0,
                 GOLD,
             ));
             lines.push(line(
                 "SURFACE is the pause. STOP (master off) zeroes output",
-                TX,
-                -92.0,
-                19.0,
+                LX,
+                -100.0,
+                17.0,
                 DIM,
             ));
             lines.push(line(
                 "in the same step. Neither is ever locked or earned —",
-                TX,
-                -122.0,
-                19.0,
+                LX,
+                -128.0,
+                17.0,
                 DIM,
             ));
             lines.push(line(
                 "both are live below, right now, before consent.",
-                TX,
-                -152.0,
-                19.0,
+                LX,
+                -156.0,
+                17.0,
                 DIM,
             ));
             if snap.log_tail.iter().any(|l| l.contains("consent required")) {
-                lines.push(line(
+                decos.push(Deco {
+                    center: Vec2::new(CX, -198.0),
+                    size: Vec2::new(736.0, 44.0),
+                    skin: DecoSkin::StripRefusal,
+                });
+                lines.push(line_cs(
                     "Refused: session request — consent required. As promised.",
-                    TX,
-                    -196.0,
-                    19.0,
+                    CX,
+                    -198.0,
+                    17.5,
                     GOLD,
                 ));
             }
-            btns.push(btn(
+            btns.push(btn_h(
                 "try",
                 "Try: listen together",
-                COL_L,
-                -240.0,
-                BTN_W,
+                (COL_L, -258.0, BTN_W, 50.0),
                 Act::TrySession,
                 Tone::Normal,
             ));
             // One toggle button, kept clear (in x) of the safety
             // cluster that owns the bottom-right from y = -296 down.
-            btns.push(btn(
+            btns.push(btn_h(
                 "ceiltoggle",
                 format!("Ceiling: {} (tap to switch)", ui.ceiling_choice),
-                COL_L,
-                -300.0,
-                260.0,
+                (-43.0, -314.0, 250.0, 38.0),
                 Act::Ceiling(if ui.ceiling_choice == 10 { 20 } else { 10 }),
                 Tone::Normal,
             ));
-            btns.push(btn(
+            btns.push(btn_h(
                 "consent",
                 "I consent",
-                COL_R,
-                -240.0,
-                BTN_W,
+                (COL_R, -258.0, BTN_W, 50.0),
                 Act::Consent,
                 Tone::Guide,
             ));
         }
         View::EndCard => {
-            lines.push(line_c("END OF THE DEMO", 268.0, 218.0, 36.0, GOLD, true));
+            lines.push(line_dl("END OF THE ", -12.7, 250.0, 44.0, INK));
+            lines.push(line_dl("DEMO", 283.6, 250.0, 44.0, GOLD));
+            decos.push(Deco {
+                center: Vec2::new(-47.0, 250.0),
+                size: Vec2::new(18.0, 18.0),
+                skin: DecoSkin::Diamond,
+            });
+            decos.push(hairline(CX, 210.0, 560.0));
             lines.push(line_c(
                 "Chapter One — The Voice in the Walls",
-                268.0,
-                168.0,
-                22.0,
+                CX,
+                170.0,
+                21.0,
                 INK,
-                false,
             ));
-            lines.push(line(
+            lines.push(line_c(
                 "She sang one song, as a favor, in a borrowed dress —",
-                TX,
-                108.0,
+                CX,
+                102.0,
                 19.0,
                 INK,
             ));
-            lines.push(line(
+            lines.push(line_c(
                 "and the room's silence before the applause did",
-                TX,
-                78.0,
+                CX,
+                69.0,
                 19.0,
                 INK,
             ));
-            lines.push(line(
+            lines.push(line_c(
                 "something to her that devotion never has. She is",
-                TX,
-                48.0,
+                CX,
+                36.0,
                 19.0,
                 INK,
             ));
-            lines.push(line(
+            lines.push(line_c(
                 "Curious now. The Feed is open on her phone.",
-                TX,
-                18.0,
+                CX,
+                3.0,
                 19.0,
                 INK,
             ));
-            lines.push(line(
+            lines.push(line_c(
                 "The full season runs ten days: five more stages,",
-                TX,
-                -42.0,
+                CX,
+                -58.0,
                 19.0,
                 DIM,
             ));
-            lines.push(line(
+            lines.push(line_c(
                 "nine more women, and the night she stops hiding.",
-                TX,
-                -72.0,
+                CX,
+                -91.0,
                 19.0,
                 DIM,
             ));
-            lines.push(line(
+            lines.push(line_c(
                 "Thank you for listening with her.",
-                TX,
-                -122.0,
+                CX,
+                -144.0,
                 19.0,
                 DIM,
             ));
-            btns.push(btn(
+            btns.push(btn_h(
                 "keep",
                 "Keep playing",
-                COL_L,
-                -200.0,
-                BTN_W,
+                (COL_L, -218.0, BTN_W, 50.0),
                 Act::KeepPlaying,
                 Tone::Guide,
             ));
-            btns.push(btn(
+            btns.push(btn_h(
                 "quit",
                 "Quit (saves)",
-                COL_R,
-                -200.0,
-                BTN_W,
+                (COL_R, -218.0, BTN_W, 50.0),
                 Act::Quit,
                 Tone::Normal,
             ));
         }
-        View::Game => build_game_ui(snap, ui, data, &mut btns, &mut lines),
+        View::Game => build_game_ui(snap, ui, data, &mut btns, &mut lines, &mut decos),
     }
     // The safety cluster: present from the first frame, in
     // every view but the end card. Both inputs are exempt
@@ -773,7 +854,7 @@ fn build_ui(snap: &Snap, ui: &Ui, data: &GameData) -> (Vec<Btn>, Vec<Line>) {
             tone: Tone::Safety,
         });
     }
-    (btns, lines)
+    (btns, lines, decos)
 }
 
 fn build_game_ui(
@@ -782,9 +863,17 @@ fn build_game_ui(
     data: &GameData,
     btns: &mut Vec<Btn>,
     lines: &mut Vec<Line>,
+    decos: &mut Vec<Deco>,
 ) {
-    lines.push(line(stage_line(snap), TX, 262.0, 24.0, GOLD));
-    lines.push(line(stage_scene(snap.stage), TX, 232.0, 16.0, DIM));
+    lines.push(line_dl(stage_prefix(snap), LX, 290.0, 26.0, INK));
+    lines.push(line_dl(
+        stage_name(snap.stage),
+        LX + 286.0,
+        290.0,
+        26.0,
+        GOLD,
+    ));
+    lines.push(line(stage_scene(snap.stage), LX, 260.0, 15.5, DIM));
     lines.push(line(
         format!(
             "Day {} of {} · slot {} of {} · {} coins · {} clear(s)",
@@ -795,41 +884,41 @@ fn build_game_ui(
             snap.coins,
             snap.clears
         ),
-        TX,
-        204.0,
-        16.0,
+        LX,
+        236.0,
+        15.0,
         DIM,
     ));
+    decos.push(hairline(CX, 214.0, 744.0));
     match snap.screen {
         Screen::Hub => {
             lines.push(line(
                 "Her phone. Everything she lets you see, she shows you here.",
-                TX,
-                158.0,
-                18.0,
+                LX,
+                170.0,
+                18.5,
                 INK,
             ));
             if !snap.consent {
                 lines.push(line(
                     "Consent is per sitting: it will be asked again next time.",
-                    TX,
-                    128.0,
-                    18.0,
+                    LX,
+                    138.0,
+                    16.0,
                     DIM,
                 ));
             }
-            let mut y = 24.0;
-            if !ui.practice_done && snap.clears == 0 && !snap.in_session {
+            let practice_shown = !ui.practice_done && snap.clears == 0 && !snap.in_session;
+            if practice_shown {
                 btns.push(btn(
                     "practice",
                     "Guided: practice the exits",
                     COL_L,
-                    y,
+                    84.0,
                     BTN_W,
                     Act::PracticeStart,
                     Tone::Guide,
                 ));
-                y -= 60.0;
             }
             btns.push(btn(
                 "listen",
@@ -846,6 +935,7 @@ fn build_game_ui(
                 (PhoneApp::Store, Screen::Store, "nav-store"),
                 (PhoneApp::Protocols, Screen::Protocols, "nav-protocols"),
             ];
+            let mut y = if practice_shown { 22.0 } else { 84.0 };
             for (app, screen, id) in apps {
                 let installed = snap.hub_installed[app.discriminant() as usize];
                 let label = if installed {
@@ -862,13 +952,13 @@ fn build_game_ui(
                     Act::Nav(screen),
                     if installed { Tone::Normal } else { Tone::Dim },
                 ));
-                y -= 60.0;
+                y -= 62.0;
             }
             btns.push(btn(
                 "nav-settings",
                 "Settings",
                 COL_R,
-                24.0,
+                22.0,
                 BTN_W,
                 Act::Nav(Screen::Settings),
                 Tone::Normal,
@@ -876,8 +966,8 @@ fn build_game_ui(
             if ui.practice_done && snap.clears == 0 {
                 lines.push(line(
                     "Exits practiced. When you're ready: listen together.",
-                    TX,
-                    -196.0,
+                    LX,
+                    -204.0,
                     18.0,
                     GOLD,
                 ));
@@ -885,8 +975,8 @@ fn build_game_ui(
             if snap.clears >= 1 && !ui.end_card_seen {
                 lines.push(line(
                     "The chapter is complete — the demo card is waiting.",
-                    TX,
-                    -196.0,
+                    LX,
+                    -204.0,
                     18.0,
                     GOLD,
                 ));
@@ -895,9 +985,9 @@ fn build_game_ui(
         Screen::Status => {
             lines.push(line(
                 "Her record, as far as she has come:",
-                TX,
-                158.0,
-                18.0,
+                LX,
+                170.0,
+                18.5,
                 INK,
             ));
             let tracks = [
@@ -906,16 +996,16 @@ fn build_game_ui(
                 ResponseTrack::Touch,
                 ResponseTrack::Voice,
             ];
-            let mut y = 118.0;
+            let mut y = 122.0;
             for (i, track) in tracks.iter().enumerate() {
                 lines.push(line(
                     format!("{} XP: {}", track_name(*track), snap.xp[i]),
-                    TX,
+                    LX,
                     y,
                     18.0,
                     INK,
                 ));
-                y -= 30.0;
+                y -= 31.0;
             }
             lines.push(line(
                 if snap.freq_learned {
@@ -923,8 +1013,8 @@ fn build_game_ui(
                 } else {
                     "Her frequency: not yet learned"
                 },
-                TX,
-                y - 6.0,
+                LX,
+                y - 8.0,
                 18.0,
                 INK,
             ));
@@ -932,7 +1022,7 @@ fn build_game_ui(
                 "back",
                 "Back to the hub",
                 COL_L,
-                -200.0,
+                -216.0,
                 BTN_W,
                 Act::Nav(Screen::Hub),
                 Tone::Normal,
@@ -941,29 +1031,29 @@ fn build_game_ui(
         Screen::Feed => {
             lines.push(line(
                 "Her feed: how the room saw her.",
-                TX,
-                158.0,
-                18.0,
+                LX,
+                170.0,
+                18.5,
                 INK,
             ));
             lines.push(line(
                 format!("Portrait variant: {}", snap.feed_variant),
-                TX,
-                118.0,
+                LX,
+                122.0,
                 16.0,
                 DIM,
             ));
             lines.push(line(
                 "The caption for this beat is hers to write; it has",
-                TX,
-                78.0,
+                LX,
+                80.0,
                 18.0,
                 INK,
             ));
             lines.push(line(
                 "not been written yet. Nothing here is invented for her.",
-                TX,
-                48.0,
+                LX,
+                49.0,
                 18.0,
                 INK,
             ));
@@ -971,7 +1061,7 @@ fn build_game_ui(
                 "back",
                 "Back to the hub",
                 COL_L,
-                -200.0,
+                -216.0,
                 BTN_W,
                 Act::Nav(Screen::Hub),
                 Tone::Normal,
@@ -980,23 +1070,23 @@ fn build_game_ui(
         Screen::Store => {
             lines.push(line(
                 "The shelf. It fills as she deepens — come back",
-                TX,
-                158.0,
-                18.0,
+                LX,
+                170.0,
+                18.5,
                 INK,
             ));
             lines.push(line(
                 "when she is Willing and it will have more to say.",
-                TX,
-                128.0,
-                18.0,
+                LX,
+                139.0,
+                18.5,
                 INK,
             ));
             btns.push(btn(
                 "back",
                 "Back to the hub",
                 COL_L,
-                -200.0,
+                -216.0,
                 BTN_W,
                 Act::Nav(Screen::Hub),
                 Tone::Normal,
@@ -1005,23 +1095,23 @@ fn build_game_ui(
         Screen::Protocols => {
             lines.push(line(
                 "Protocols: what she has agreed to explore, in",
-                TX,
-                158.0,
-                18.0,
+                LX,
+                170.0,
+                18.5,
                 INK,
             ));
             lines.push(line(
                 "writing, at her direction. Capstones land here.",
-                TX,
-                128.0,
-                18.0,
+                LX,
+                139.0,
+                18.5,
                 INK,
             ));
             btns.push(btn(
                 "back",
                 "Back to the hub",
                 COL_L,
-                -200.0,
+                -216.0,
                 BTN_W,
                 Act::Nav(Screen::Hub),
                 Tone::Normal,
@@ -1030,9 +1120,9 @@ fn build_game_ui(
         Screen::Settings => {
             lines.push(line(
                 "Settings — these work before consent, always.",
-                TX,
-                158.0,
-                18.0,
+                LX,
+                170.0,
+                18.5,
                 INK,
             ));
             lines.push(line(
@@ -1040,8 +1130,8 @@ fn build_game_ui(
                     "Player ceiling: {} (retired — governed by the ache operator config)",
                     snap.ceiling
                 ),
-                TX,
-                108.0,
+                LX,
+                118.0,
                 18.0,
                 INK,
             ));
@@ -1050,8 +1140,8 @@ fn build_game_ui(
                     "Toy master switch: {}",
                     if snap.master_on { "ON" } else { "OFF" }
                 ),
-                TX,
-                72.0,
+                LX,
+                84.0,
                 18.0,
                 INK,
             ));
@@ -1060,26 +1150,26 @@ fn build_game_ui(
                     "Analytics: {}",
                     if snap.analytics_on { "on" } else { "off" }
                 ),
-                TX,
-                36.0,
+                LX,
+                50.0,
                 18.0,
                 INK,
             ));
             btns.push(btn(
                 "ceil10",
                 "Ceiling 10",
-                COL_L,
-                -40.0,
-                158.0,
+                COL_L - 86.0,
+                -36.0,
+                164.0,
                 Act::Ceiling(10),
                 Tone::Normal,
             ));
             btns.push(btn(
                 "ceil20",
                 "Ceiling 20",
-                COL_L + 172.0,
-                -40.0,
-                158.0,
+                COL_L + 86.0,
+                -36.0,
+                164.0,
                 Act::Ceiling(20),
                 Tone::Normal,
             ));
@@ -1091,7 +1181,7 @@ fn build_game_ui(
                     "Master: turn ON"
                 },
                 COL_R,
-                -40.0,
+                -36.0,
                 BTN_W,
                 Act::Master(!snap.master_on),
                 Tone::Normal,
@@ -1104,7 +1194,7 @@ fn build_game_ui(
                     "Analytics: turn on"
                 },
                 COL_L,
-                -100.0,
+                -98.0,
                 BTN_W,
                 Act::Analytics(!snap.analytics_on),
                 Tone::Normal,
@@ -1113,7 +1203,7 @@ fn build_game_ui(
                 "back",
                 "Back to the hub",
                 COL_R,
-                -100.0,
+                -98.0,
                 BTN_W,
                 Act::Nav(Screen::Hub),
                 Tone::Normal,
@@ -1122,9 +1212,9 @@ fn build_game_ui(
         Screen::SessionRequest => {
             lines.push(line(
                 "She is deciding whether tonight is a night.",
-                TX,
-                158.0,
-                18.0,
+                LX,
+                170.0,
+                18.5,
                 INK,
             ));
             btns.push(btn(
@@ -1146,49 +1236,49 @@ fn build_game_ui(
                 Tone::Normal,
             ));
         }
-        Screen::InSession => build_session_ui(snap, ui, data, btns, lines),
+        Screen::InSession => build_session_ui(snap, ui, data, btns, lines, decos),
         Screen::Summary => {
-            lines.push(line("Session summary", TX, 158.0, 22.0, GOLD));
+            lines.push(line_dl("Session summary", LX, 176.0, 25.0, GOLD));
             if let Some(sum) = snap.summary {
                 let ended = match sum.ended_via {
                     EndedVia::Completed => "completed",
                     EndedVia::ComfortLimit => "ended by her comfort limit",
                     EndedVia::SeasonOver => "the season ran out",
                 };
-                lines.push(line(format!("Ended: {ended}"), TX, 118.0, 18.0, INK));
+                lines.push(line(format!("Ended: {ended}"), LX, 128.0, 18.0, INK));
                 lines.push(line(
                     format!("Tier reached: {}", sum.tier_reached),
-                    TX,
-                    88.0,
+                    LX,
+                    97.0,
                     18.0,
                     INK,
                 ));
                 lines.push(line(
                     format!("Her peak: {:.2}", sum.response_peak),
-                    TX,
-                    58.0,
+                    LX,
+                    66.0,
                     18.0,
                     INK,
                 ));
                 lines.push(line(
                     format!("Coins earned: {}", sum.coins_earned),
-                    TX,
-                    28.0,
+                    LX,
+                    35.0,
                     18.0,
                     INK,
                 ));
                 lines.push(line(
                     format!("Surfaces: {}", sum.surfaces),
-                    TX,
-                    -2.0,
+                    LX,
+                    4.0,
                     18.0,
                     INK,
                 ));
                 if sum.aftercare_required {
                     lines.push(line(
                         "Aftercare is owed. It is part of the loop, never extra.",
-                        TX,
-                        -52.0,
+                        LX,
+                        -50.0,
                         18.0,
                         GOLD,
                     ));
@@ -1198,32 +1288,32 @@ fn build_game_ui(
                 "ack",
                 "Continue",
                 COL_L,
-                -140.0,
+                -152.0,
                 BTN_W,
                 Act::Ack,
                 Tone::Guide,
             ));
         }
         Screen::Aftercare => {
-            lines.push(line("Aftercare", TX, 158.0, 22.0, GOLD));
+            lines.push(line_dl("Aftercare", LX, 176.0, 25.0, GOLD));
             lines.push(line(
                 "Water. Warmth. No demands. She ended the session;",
-                TX,
-                118.0,
+                LX,
+                128.0,
                 18.0,
                 INK,
             ));
             lines.push(line(
                 "this is how it is honored. When you acknowledge,",
-                TX,
-                88.0,
+                LX,
+                97.0,
                 18.0,
                 INK,
             ));
             lines.push(line(
                 "the loop opens again — not before.",
-                TX,
-                58.0,
+                LX,
+                66.0,
                 18.0,
                 INK,
             ));
@@ -1231,29 +1321,29 @@ fn build_game_ui(
                 "ack",
                 "Acknowledge aftercare",
                 COL_L,
-                -140.0,
+                -152.0,
                 BTN_W,
                 Act::Ack,
                 Tone::Guide,
             ));
         }
     }
-    // The session log, at the panel's foot (not in session:
+    // The session log, at the wash's foot (not in session:
     // the session view carries its own readouts instead).
     if snap.screen != Screen::InSession {
         // Deep enough to clear the hub's last button (bottom edge
-        // -239) and still inside the panel (border at -300).
-        let mut ly = -252.0;
+        // -187) and still clear of the safety cluster (-296).
+        let mut ly = -240.0;
         for entry in snap.log_tail.iter().rev().take(3) {
-            lines.push(line(entry.clone(), TX, ly, 14.0, DIM));
-            ly -= 20.0;
+            lines.push(line(entry.clone(), LX, ly, 14.5, DIM));
+            ly -= 21.0;
         }
     }
-    // The flash line lives at y = 168 on the menu screens; in
-    // session it would strike through the session's own first
-    // line (y = 158), so the session view draws it at y = 186.
+    // The flash line sits between the header hairline and the
+    // screen's own first line on the menu screens; the session
+    // view draws its own (build_session_ui).
     if !ui.flash.is_empty() && ui.time < ui.flash_until && snap.screen != Screen::InSession {
-        lines.push(line(ui.flash.clone(), TX, 168.0, 20.0, GOLD));
+        lines.push(line_s(ui.flash.clone(), LX, 196.0, 19.0, GOLD));
     }
 }
 
@@ -1263,25 +1353,26 @@ fn build_session_ui(
     data: &GameData,
     btns: &mut Vec<Btn>,
     lines: &mut Vec<Line>,
+    decos: &mut Vec<Deco>,
 ) {
     if snap.surfaced {
         lines.push(line(
             "SURFACED — she is up, laughing, covering it.",
-            TX,
+            LX,
             158.0,
             19.0,
             GOLD,
         ));
         lines.push(line(
             "Output is zero. Ordinary actions are refused until",
-            TX,
+            LX,
             128.0,
             18.0,
             INK,
         ));
         lines.push(line(
             "she hums the count and takes you back under.",
-            TX,
+            LX,
             98.0,
             18.0,
             INK,
@@ -1289,7 +1380,7 @@ fn build_session_ui(
     } else if snap.session_closed {
         lines.push(line(
             "The session has ended. The summary is next.",
-            TX,
+            LX,
             158.0,
             19.0,
             INK,
@@ -1305,14 +1396,36 @@ fn build_session_ui(
             PracticeStep::Stop => "Practice: the STOP. Master off — output zeroes now.",
             PracticeStep::Overreach => "Practice: her own stop. Reach too far — Skip ahead,",
         };
-        lines.push(line(hint, TX, 158.0, 19.0, GOLD));
+        // The step sits in an accent-filled circle, its
+        // number set in the dark ink the accent carries.
+        let step_no = match step {
+            PracticeStep::Listen => 1,
+            PracticeStep::Surface => 2,
+            PracticeStep::TryWhileSurfaced => 3,
+            PracticeStep::Resume => 4,
+            PracticeStep::Stop => 5,
+            PracticeStep::Overreach => 6,
+        };
+        decos.push(Deco {
+            center: Vec2::new(LX + 17.0, 158.0),
+            size: Vec2::new(34.0, 34.0),
+            skin: DecoSkin::Circle,
+        });
+        lines.push(line_cs(
+            format!("{step_no}"),
+            LX + 17.0,
+            158.0,
+            17.0,
+            0x2a1421,
+        ));
+        lines.push(line(hint, LX + 48.0, 158.0, 19.0, GOLD));
         let hint2 = match step {
             PracticeStep::Surface => "or the button here — same input.)",
             PracticeStep::Overreach => "a tier-4 action while she allows tier 0.",
             _ => "",
         };
         if !hint2.is_empty() {
-            lines.push(line(hint2, TX, 128.0, 19.0, GOLD));
+            lines.push(line(hint2, LX + 48.0, 128.0, 19.0, GOLD));
         }
     } else {
         lines.push(line(
@@ -1321,7 +1434,7 @@ fn build_session_ui(
                 snap.tier.unwrap_or(0),
                 stage_name(snap.stage)
             ),
-            TX,
+            LX,
             158.0,
             19.0,
             INK,
@@ -1329,14 +1442,14 @@ fn build_session_ui(
         if ui.chart_live {
             lines.push(line(
                 "The pattern is playing. Answer its notes on the beat:",
-                TX,
+                LX,
                 128.0,
                 18.0,
                 INK,
             ));
             lines.push(line(
                 "SPACE, or the ANSWER button, as a note crosses the line.",
-                TX,
+                LX,
                 98.0,
                 18.0,
                 INK,
@@ -1344,27 +1457,51 @@ fn build_session_ui(
         } else {
             lines.push(line(
                 "The pattern has played out. The session is quiet;",
-                TX,
+                LX,
                 128.0,
                 18.0,
                 INK,
             ));
-            lines.push(line("complete it when you're ready.", TX, 98.0, 18.0, INK));
+            lines.push(line("complete it when you're ready.", LX, 98.0, 18.0, INK));
         }
     }
+    decos.push(Deco {
+        center: Vec2::new(CX, 82.0),
+        size: Vec2::new(752.0, 6.0),
+        skin: DecoSkin::BarBg,
+    });
+    let fill_w = 752.0 * snap.tier_fraction.clamp(0.0, 1.0) as f32;
+    if fill_w >= 4.0 {
+        decos.push(Deco {
+            center: Vec2::new(LX + fill_w / 2.0, 82.0),
+            size: Vec2::new(fill_w, 6.0),
+            skin: DecoSkin::BarFill,
+        });
+    }
+    decos.push(Deco {
+        center: Vec2::new(CX, 38.0),
+        size: Vec2::new(752.0, 64.0),
+        skin: DecoSkin::StripReadout,
+    });
     lines.push(line(
         format!(
             "Device readout — curve {:.2} · scene value {:.2} · tier fraction {:.2}",
             snap.curve, snap.scene_value, snap.tier_fraction
         ),
-        TX,
-        60.0,
+        LX + 16.0,
+        51.0,
         15.0,
         DIM,
     ));
-    lines.push(line(format!("Toy: {}", snap.last_toy), TX, 34.0, 15.0, DIM));
+    lines.push(line(
+        format!("Toy: {}", snap.last_toy),
+        LX + 16.0,
+        25.0,
+        15.0,
+        DIM,
+    ));
     if !ui.flash.is_empty() && ui.time < ui.flash_until {
-        lines.push(line(ui.flash.clone(), TX, 186.0, 20.0, GOLD));
+        lines.push(line_s(ui.flash.clone(), LX, 186.0, 19.0, GOLD));
     }
 
     // Action buttons: what the moment allows.
@@ -1388,7 +1525,7 @@ fn build_session_ui(
                 ("Skip ahead (tier 4)", Act::Action("skip-ahead".to_string()))
             }
         };
-        btns.push(btn("guide", label, COL_L, -20.0, BTN_W, act, Tone::Guide));
+        btns.push(btn("guide", label, COL_L, -24.0, BTN_W, act, Tone::Guide));
         return;
     }
     if snap.surfaced {
@@ -1396,7 +1533,7 @@ fn build_session_ui(
             "resume",
             "She hums the count",
             COL_L,
-            -20.0,
+            -24.0,
             BTN_W,
             Act::Resume("she-hums-the-count".to_string()),
             Tone::Guide,
@@ -1408,7 +1545,7 @@ fn build_session_ui(
     }
     let tier = snap.tier.unwrap_or(0);
     let mut shown = 0usize;
-    let mut y = -8.0;
+    let mut y = -18.0;
     let mut x = COL_L;
     for action in &data.actions {
         if action.initiated_by_her || action.tier > tier + 1 || shown >= 10 {
@@ -1424,7 +1561,7 @@ fn build_session_ui(
             id: "act",
             label,
             center: Vec2::new(x, y),
-            size: Vec2::new(330.0, 38.0),
+            size: Vec2::new(BTN_W, 40.0),
             act: Act::Action(action.id.clone()),
             tone: Tone::Normal,
         });
@@ -1440,7 +1577,7 @@ fn build_session_ui(
         btns.push(Btn {
             id: "answer",
             label: "ANSWER THE BEAT (space)".to_string(),
-            center: Vec2::new(-330.0, -300.0),
+            center: Vec2::new(-330.0, -302.0),
             size: Vec2::new(300.0, 52.0),
             act: Act::Answer,
             tone: Tone::Guide,
@@ -1450,7 +1587,7 @@ fn build_session_ui(
         "complete",
         "Complete the session",
         COL_R,
-        -244.0,
+        -250.0,
         BTN_W,
         Act::Complete,
         Tone::Normal,
@@ -1463,7 +1600,7 @@ fn build_session_ui(
             "Master: OFF (tap = on)"
         },
         COL_L,
-        -244.0,
+        -250.0,
         BTN_W,
         Act::Master(!snap.master_on),
         Tone::Normal,
@@ -1479,6 +1616,7 @@ struct Pending(std::collections::VecDeque<Act>);
 #[derive(Resource, Default)]
 struct UiModel {
     btns: Vec<Btn>,
+    decos: Vec<Deco>,
 }
 
 fn push(sim: &mut SimHandle, input: SimInput) {
@@ -1728,13 +1866,418 @@ fn refresh_snap(sim: &SimHandle, snap: &mut Snap, ui: &mut Ui, data: &GameData) 
 }
 
 // ----------------------------------------------------------------
-// Systems
+// Skins: procedural textures for the presentation pass. Every
+// surface the first build drew as a flat bordered rect is now
+// a small rasterised skin — gradients, rounded corners, a lit
+// rim — generated once at startup from the book theme's own
+// palette. No new assets and no new crates; the only new
+// files are the two font families (see setup).
 
-fn rect(color: u32, size: Vec2, x: f32, y: f32, z: f32) -> (Sprite, Transform) {
+fn hex3(hex: u32) -> (f32, f32, f32) {
     (
-        Sprite::from_color(col(color), size),
-        Transform::from_xyz(x, y, z),
+        ((hex >> 16) & 0xff) as f32 / 255.0,
+        ((hex >> 8) & 0xff) as f32 / 255.0,
+        (hex & 0xff) as f32 / 255.0,
     )
+}
+
+fn mix3(a: (f32, f32, f32), b: (f32, f32, f32), t: f32) -> (f32, f32, f32) {
+    (
+        a.0 + (b.0 - a.0) * t,
+        a.1 + (b.1 - a.1) * t,
+        a.2 + (b.2 - a.2) * t,
+    )
+}
+
+fn mul3(a: (f32, f32, f32), m: f32) -> (f32, f32, f32) {
+    ((a.0 * m).min(1.0), (a.1 * m).min(1.0), (a.2 * m).min(1.0))
+}
+
+/// Re-encode an rgb triple as a hex colour.
+fn enc3(c: (f32, f32, f32)) -> u32 {
+    ((c.0.min(1.0) * 255.0) as u32) << 16
+        | ((c.1.min(1.0) * 255.0) as u32) << 8
+        | (c.2.min(1.0) * 255.0) as u32
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn make_image(w: u32, h: u32, px: Vec<u8>) -> Image {
+    Image::new(
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        px,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    )
+}
+
+/// Signed distance to a rounded rect centred on the origin.
+fn rr_sdf(x: f32, y: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let qx = x.abs() - (hw - r);
+    let qy = y.abs() - (hh - r);
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+/// A rounded-rect skin: vertical gradient (top colour at the
+/// top), an anti-aliased silhouette, a lit rim just inside
+/// the edge, and an optional sheen fading down from the top.
+fn rounded_skin(
+    w: u32,
+    h: u32,
+    radius: f32,
+    grad: (u32, u32),
+    rim: (u32, f32),
+    alpha: f32,
+    sheen: f32,
+) -> Image {
+    let top = hex3(grad.0);
+    let bottom = hex3(grad.1);
+    let rim = hex3(rim.0);
+    let rim_strength = rim.1;
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for row in 0..h {
+        let v = row as f32 / (h - 1).max(1) as f32; // 0 at the top
+        for colx in 0..w {
+            let x = colx as f32 - w as f32 / 2.0 + 0.5;
+            let y = h as f32 / 2.0 - row as f32 - 0.5;
+            let d = rr_sdf(x, y, w as f32 / 2.0, h as f32 / 2.0, radius);
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                continue;
+            }
+            let mut c = mix3(top, bottom, v);
+            if d > -2.6 {
+                c = mix3(c, rim, (1.0 - (-d) / 2.6) * rim_strength);
+            }
+            if sheen > 0.0 && d < -2.6 {
+                let s = sheen * (1.0 - v) * (1.0 - v);
+                c = (c.0 + s, c.1 + s, c.2 + s);
+            }
+            let i = ((row * w + colx) * 4) as usize;
+            px[i] = (c.0.min(1.0) * 255.0) as u8;
+            px[i + 1] = (c.1.min(1.0) * 255.0) as u8;
+            px[i + 2] = (c.2.min(1.0) * 255.0) as u8;
+            px[i + 3] = (cov * alpha * 255.0) as u8;
+        }
+    }
+    make_image(w, h, px)
+}
+
+/// The full-frame backdrop: plum-black falloff, a violet
+/// bloom behind her portrait, a magenta warmth low right, a
+/// whisper of gold high right, and a vignette.
+/// One backdrop glow: (centre x, centre y, radius, strength,
+/// tint) in backdrop-pixel space.
+type GlowSpec = (f32, f32, f32, f32, (f32, f32, f32));
+
+fn backdrop_skin() -> Image {
+    let (w, h) = (1280u32, 720u32);
+    let top = mul3(hex3(BG), 1.35);
+    let bottom = mul3(hex3(BG), 0.55);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    let glows: [GlowSpec; 3] = [
+        (320.0, 320.0, 470.0, 0.50, hex3(0x5a2a78)),
+        (1100.0, 660.0, 540.0, 0.30, hex3(0x6e1f47)),
+        (900.0, 90.0, 400.0, 0.10, hex3(0x8a6428)),
+    ];
+    for row in 0..h {
+        let v = row as f32 / (h - 1) as f32;
+        for colx in 0..w {
+            let (x, y) = (colx as f32, row as f32);
+            let mut c = mix3(top, bottom, v);
+            for (gx, gy, r, strength, gc) in glows {
+                let d = ((x - gx) * (x - gx) + (y - gy) * (y - gy)).sqrt();
+                let f = (1.0 - d / r).max(0.0);
+                let f = f * f * strength;
+                c = (c.0 + gc.0 * f, c.1 + gc.1 * f, c.2 + gc.2 * f);
+            }
+            let dx = (x - 640.0) / 780.0;
+            let dy = (y - 360.0) / 780.0;
+            let nd = (dx * dx + dy * dy).sqrt();
+            let vig = 1.0 - 0.38 * smoothstep(0.45, 1.0, nd);
+            let i = ((row * w + colx) * 4) as usize;
+            px[i] = (c.0.min(1.0) * vig * 255.0) as u8;
+            px[i + 1] = (c.1.min(1.0) * vig * 255.0) as u8;
+            px[i + 2] = (c.2.min(1.0) * vig * 255.0) as u8;
+            px[i + 3] = 255;
+        }
+    }
+    make_image(w, h, px)
+}
+
+/// A soft violet halo sprite, laid behind the portrait.
+fn glow_skin() -> Image {
+    let (w, h) = (520u32, 700u32);
+    let tint = hex3(0x9a6bff);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for row in 0..h {
+        for colx in 0..w {
+            let dx = (colx as f32 - w as f32 / 2.0) / (w as f32 / 2.0);
+            let dy = (row as f32 - h as f32 / 2.0) / (h as f32 / 2.0);
+            let d = (dx * dx + dy * dy).sqrt();
+            let f = (1.0 - d).max(0.0);
+            let i = ((row * w + colx) * 4) as usize;
+            px[i] = (tint.0 * 255.0) as u8;
+            px[i + 1] = (tint.1 * 255.0) as u8;
+            px[i + 2] = (tint.2 * 255.0) as u8;
+            px[i + 3] = (f * f * 0.34 * 255.0) as u8;
+        }
+    }
+    make_image(w, h, px)
+}
+
+/// The portrait in its frame: the asset cover-cropped into a
+/// large rounded rectangle with a hairline light rim — the
+/// image full-bleed within its frame, part of the composition
+/// rather than a boxed inset. (The asset file is untouched;
+/// this display texture is derived from it at startup.)
+fn portrait_frame_skin() -> Image {
+    let (w, h) = (800u32, 1360u32);
+    let scale = (w as f32 / PORTRAIT_W as f32).max(h as f32 / PORTRAIT_H as f32);
+    let (ox, oy) = (
+        (PORTRAIT_W as f32 * scale - w as f32) / 2.0,
+        (PORTRAIT_H as f32 * scale - h as f32) / 2.0,
+    );
+    let rim = hex3(0xe8d8e8);
+    let sample = |cx: u32, cy: u32, ch: usize| -> f32 {
+        f32::from(PORTRAIT_RGBA[((cy * PORTRAIT_W + cx) * 4) as usize + ch])
+    };
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let d = rr_sdf(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32, 56.0);
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                continue;
+            }
+            let sx = ((x as f32 + ox) / scale).clamp(0.0, (PORTRAIT_W - 1) as f32);
+            let sy = ((y as f32 + oy) / scale).clamp(0.0, (PORTRAIT_H - 1) as f32);
+            let (x0, y0) = (sx.floor() as u32, sy.floor() as u32);
+            let (x1, y1) = ((x0 + 1).min(PORTRAIT_W - 1), (y0 + 1).min(PORTRAIT_H - 1));
+            let (fx, fy) = (sx - x0 as f32, sy - y0 as f32);
+            let rim_t = smoothstep(3.0, 0.5, d.abs()) * 0.22;
+            let i = ((y * w + x) * 4) as usize;
+            for ch in 0..3 {
+                let v = (sample(x0, y0, ch) * (1.0 - fx) + sample(x1, y0, ch) * fx) * (1.0 - fy)
+                    + (sample(x0, y1, ch) * (1.0 - fx) + sample(x1, y1, ch) * fx) * fy;
+                let rc = [rim.0, rim.1, rim.2][ch] * 255.0;
+                px[i + ch] = (v + (rc - v) * rim_t) as u8;
+            }
+            px[i + 3] = (sample(x0, y0, 3) * cov) as u8;
+        }
+    }
+    make_image(w, h, px)
+}
+
+/// The accent diamond that marks a heading.
+fn diamond_skin() -> Image {
+    let (w, h) = (36u32, 36u32);
+    let top = hex3(0xffe08f);
+    let bottom = hex3(GOLD);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let d = (x as f32 - 17.5).abs() + (y as f32 - 17.5).abs();
+            let cov = (13.5 - d).clamp(0.0, 1.0);
+            let glow = ((19.0 - d) / 19.0).clamp(0.0, 1.0).powf(2.0) * 0.22;
+            let a = cov.max(glow);
+            if a <= 0.0 {
+                continue;
+            }
+            let t = y as f32 / (h - 1) as f32;
+            let i = ((y * w + x) * 4) as usize;
+            px[i] = ((bottom.0 + (top.0 - bottom.0) * t) * 255.0) as u8;
+            px[i + 1] = ((bottom.1 + (top.1 - bottom.1) * t) * 255.0) as u8;
+            px[i + 2] = ((bottom.2 + (top.2 - bottom.2) * t) * 255.0) as u8;
+            px[i + 3] = (a * 255.0) as u8;
+        }
+    }
+    make_image(w, h, px)
+}
+
+/// The accent-filled circle a numbered step sits in.
+fn circle_skin() -> Image {
+    let (w, h) = (48u32, 48u32);
+    let top = hex3(0xffe08f);
+    let bottom = hex3(GOLD);
+    let rim = hex3(0xfff6d8);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let dx = x as f32 - 23.5;
+            let dy = y as f32 - 23.5;
+            let d = (dx * dx + dy * dy).sqrt() - 22.0;
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                continue;
+            }
+            let t = y as f32 / (h - 1) as f32;
+            let mut c = (
+                bottom.0 + (top.0 - bottom.0) * t,
+                bottom.1 + (top.1 - bottom.1) * t,
+                bottom.2 + (top.2 - bottom.2) * t,
+            );
+            let rim_t = smoothstep(2.5, 0.5, d.abs()) * 0.5;
+            c = (
+                c.0 + (rim.0 - c.0) * rim_t,
+                c.1 + (rim.1 - c.1) * rim_t,
+                c.2 + (rim.2 - c.2) * rim_t,
+            );
+            let i = ((y * w + x) * 4) as usize;
+            px[i] = (c.0 * 255.0) as u8;
+            px[i + 1] = (c.1 * 255.0) as u8;
+            px[i + 2] = (c.2 * 255.0) as u8;
+            px[i + 3] = (cov * 255.0) as u8;
+        }
+    }
+    make_image(w, h, px)
+}
+
+/// The thin progress bar's fill: gold, softening at its tip.
+fn bar_fill_skin() -> Image {
+    let (w, h) = (128u32, 6u32);
+    let a = hex3(GOLD);
+    let b = hex3(0xffe08f);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let d = rr_sdf(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32, 3.0);
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            let u = x as f32 / (w - 1) as f32;
+            let tip = smoothstep(1.0, 0.9, u);
+            let i = ((y * w + x) * 4) as usize;
+            px[i] = ((a.0 + (b.0 - a.0) * u) * 255.0) as u8;
+            px[i + 1] = ((a.1 + (b.1 - a.1) * u) * 255.0) as u8;
+            px[i + 2] = ((a.2 + (b.2 - a.2) * u) * 255.0) as u8;
+            px[i + 3] = (cov * tip * 255.0) as u8;
+        }
+    }
+    make_image(w, h, px)
+}
+
+/// A gold rule that fades at both ends (headings' hairline).
+fn hairline_skin() -> Image {
+    let (w, h) = (512u32, 4u32);
+    let gold = hex3(GOLD);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for row in 0..h {
+        for colx in 0..w {
+            let u = colx as f32 / (w - 1) as f32;
+            let a = (u * std::f32::consts::PI).sin().powf(1.6) * 0.6;
+            let i = ((row * w + colx) * 4) as usize;
+            px[i] = (gold.0 * 255.0) as u8;
+            px[i + 1] = (gold.1 * 255.0) as u8;
+            px[i + 2] = (gold.2 * 255.0) as u8;
+            px[i + 3] = (a * 255.0) as u8;
+        }
+    }
+    make_image(w, h, px)
+}
+
+/// The beat lane's hit line: gold, fading at both ends.
+fn hitline_skin() -> Image {
+    let (w, h) = (8u32, 56u32);
+    let gold = hex3(GOLD);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for row in 0..h {
+        let v = row as f32 / (h - 1) as f32;
+        let a = (v * std::f32::consts::PI).sin().powf(0.8);
+        for colx in 0..w {
+            let i = ((row * w + colx) * 4) as usize;
+            px[i] = (gold.0 * 255.0) as u8;
+            px[i + 1] = (gold.1 * 255.0) as u8;
+            px[i + 2] = (gold.2 * 255.0) as u8;
+            px[i + 3] = (a * 255.0) as u8;
+        }
+    }
+    make_image(w, h, px)
+}
+
+fn tone_key(tone: Tone) -> u8 {
+    match tone {
+        Tone::Normal => 0,
+        Tone::Guide => 1,
+        Tone::Safety => 2,
+        Tone::Dim => 3,
+    }
+}
+
+/// A button skin at the button's exact size, cached: pill
+/// radius, a gradient derived from the tone's palette colour,
+/// a lit rim; hover brightens both. The guide tone is the
+/// accent itself — a gold fill; the ordinary tone is a dark
+/// translucent pill with a hairline rim; safety keeps its
+/// warning red (a functional colour, not an accent).
+fn btn_skin_tex(w: u32, h: u32, tone: Tone, hover: bool) -> Image {
+    let (top, bottom, rim, rim_s, alpha) = match tone {
+        Tone::Normal | Tone::Dim => {
+            let b = hex3(BTN);
+            (mul3(b, 1.32), mul3(b, 0.74), 0xe8d8e8, 0.20f32, 0.92f32)
+        }
+        Tone::Guide => {
+            let g = hex3(GOLD);
+            (mul3(g, 1.06), mul3(g, 0.78), 0xfff6d8, 0.70, 1.0)
+        }
+        Tone::Safety => {
+            let s = hex3(BTN_SAFETY);
+            (mul3(s, 1.32), mul3(s, 0.74), 0xff9d94, 0.50, 1.0)
+        }
+    };
+    let (top, bottom, rim_s) = if hover {
+        (
+            mul3(top, 1.22),
+            mul3(bottom, 1.22),
+            (rim_s * 1.3f32).min(0.9f32),
+        )
+    } else {
+        (top, bottom, rim_s)
+    };
+    rounded_skin(
+        w.max(4),
+        h.max(4),
+        h as f32 * 0.32,
+        (enc3(top), enc3(bottom)),
+        (rim, rim_s),
+        alpha,
+        0.045,
+    )
+}
+
+#[derive(Resource)]
+struct Skins {
+    hairline: Handle<Image>,
+    strip_refusal: Handle<Image>,
+    strip_readout: Handle<Image>,
+    diamond: Handle<Image>,
+    circle: Handle<Image>,
+    bar_bg: Handle<Image>,
+    bar_fill: Handle<Image>,
+    notes: [Handle<Image>; 3],
+    btns: std::collections::HashMap<(u32, u32, u8, bool), Handle<Image>>,
+}
+
+fn btn_image(images: &mut Assets<Image>, skins: &mut Skins, b: &Btn, hover: bool) -> Handle<Image> {
+    let key = (
+        b.size.x.round() as u32,
+        b.size.y.round() as u32,
+        tone_key(b.tone),
+        hover && b.tone != Tone::Dim,
+    );
+    skins
+        .btns
+        .entry(key)
+        .or_insert_with(|| images.add(btn_skin_tex(key.0, key.1, b.tone, key.3)))
+        .clone()
 }
 
 fn setup(
@@ -1742,65 +2285,190 @@ fn setup(
     asset_server: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let regular: Handle<Font> = asset_server.load("fonts/LiberationSans-Regular.ttf");
-    let bold: Handle<Font> = asset_server.load("fonts/LiberationSans-Bold.ttf");
+    // Faces (presentation pass): Montserrat Bold — a bold
+    // geometric sans — carries the headings; Source Sans 3
+    // carries body copy and emphasis. Both families are
+    // SIL OFL 1.1; the licence texts ship beside the fonts
+    // in assets/fonts/.
+    let display: Handle<Font> = asset_server.load("fonts/Montserrat-Bold.ttf");
+    let regular: Handle<Font> = asset_server.load("fonts/SourceSans3-Regular.ttf");
+    let semibold: Handle<Font> = asset_server.load("fonts/SourceSans3-SemiBold.ttf");
     commands.insert_resource(FontRes {
+        display,
         regular: regular.clone(),
-        bold: bold.clone(),
+        semibold: semibold.clone(),
     });
 
-    let image = Image::new(
-        Extent3d {
-            width: PORTRAIT_W,
-            height: PORTRAIT_H,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        PORTRAIT_RGBA.to_vec(),
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
-    );
-    let portrait = images.add(image);
+    // The stage skins (see the Skins section).
+    let backdrop = images.add(backdrop_skin());
+    let glow = images.add(glow_skin());
+    let wash = images.add(rounded_skin(
+        852,
+        676,
+        26.0,
+        (enc3(mul3(hex3(PANEL), 1.18)), enc3(mul3(hex3(PANEL), 0.62))),
+        (0xe8d8e8, 0.16),
+        0.96,
+        0.05,
+    ));
+    let hairline = images.add(hairline_skin());
+    let strip_refusal = images.add(rounded_skin(
+        736,
+        44,
+        12.0,
+        (0x1d0f18, 0x12070f),
+        (VIOLET, 0.30),
+        0.92,
+        0.0,
+    ));
+    let strip_readout = images.add(rounded_skin(
+        752,
+        64,
+        14.0,
+        (0x1d0f18, 0x12070f),
+        (VIOLET, 0.30),
+        0.92,
+        0.0,
+    ));
+    let lane_tex = images.add(rounded_skin(
+        780,
+        56,
+        14.0,
+        (0x14070f, 0x0a0408),
+        (VIOLET, 0.20),
+        0.97,
+        0.0,
+    ));
+    let hitline = images.add(hitline_skin());
+    let notes = [
+        images.add(rounded_skin(
+            20,
+            42,
+            8.0,
+            (0xffe9a8, 0xe8a93d),
+            (0xfff6d8, 0.85),
+            1.0,
+            0.12,
+        )),
+        images.add(rounded_skin(
+            20,
+            42,
+            8.0,
+            (0xc9b0ff, 0x7a4fe0),
+            (0xe6dcff, 0.80),
+            1.0,
+            0.12,
+        )),
+        images.add(rounded_skin(
+            20,
+            42,
+            8.0,
+            (0xcf6a62, 0x7e2626),
+            (0xffb0a6, 0.60),
+            1.0,
+            0.12,
+        )),
+    ];
+    // Her portrait (provisional keeper candidate C1 — see the
+    // commission report; the swap point is this one texture),
+    // presented in its rounded frame (portrait_frame_skin).
+    let portrait = images.add(portrait_frame_skin());
+    let diamond = images.add(diamond_skin());
+    let circle = images.add(circle_skin());
+    let bar_bg = images.add(rounded_skin(
+        752,
+        6,
+        3.0,
+        (0x120812, 0x120812),
+        (0xe8d8e8, 0.10),
+        0.9,
+        0.0,
+    ));
+    let bar_fill = images.add(bar_fill_skin());
+    commands.insert_resource(Skins {
+        hairline: hairline.clone(),
+        strip_refusal,
+        strip_readout,
+        diamond,
+        circle,
+        bar_bg,
+        bar_fill,
+        notes: notes.clone(),
+        btns: std::collections::HashMap::new(),
+    });
 
     commands.spawn(Camera2d);
-    // Backdrop + panels.
-    commands.spawn(rect(BG, Vec2::new(1280.0, 720.0), 0.0, 0.0, -10.0));
-    commands.spawn(rect(PANEL_EDGE, Vec2::new(476.0, 604.0), -352.0, 8.0, -5.0));
-    commands.spawn(rect(PANEL, Vec2::new(460.0, 588.0), -352.0, 8.0, -4.0));
-    commands.spawn(rect(PANEL_EDGE, Vec2::new(716.0, 616.0), 268.0, 8.0, -5.0));
-    commands.spawn(rect(PANEL, Vec2::new(700.0, 600.0), 268.0, 8.0, -4.0));
-    commands.spawn(rect(0x1c0d16, Vec2::new(1280.0, 84.0), 0.0, -318.0, -4.0));
-    // Her portrait (provisional keeper candidate C1 — see the
-    // commission report; the swap point is this one texture).
+    // The stage: backdrop, her halo, the content wash.
+    commands.spawn((
+        Sprite {
+            image: backdrop,
+            custom_size: Some(Vec2::new(1280.0, 720.0)),
+            ..default()
+        },
+        Transform::from_xyz(0.0, 0.0, -10.0),
+    ));
+    commands.spawn((
+        Sprite {
+            image: glow,
+            custom_size: Some(Vec2::new(580.0, 760.0)),
+            ..default()
+        },
+        Transform::from_xyz(-440.0, 0.0, -9.0),
+    ));
+    commands.spawn((
+        Sprite {
+            image: wash.clone(),
+            custom_size: Some(Vec2::new(852.0, 676.0)),
+            ..default()
+        },
+        Transform::from_xyz(CX, 4.0, -6.0),
+    ));
     commands.spawn((
         Sprite {
             image: portrait,
-            custom_size: Some(Vec2::new(299.0, 560.0)),
+            custom_size: Some(Vec2::new(400.0, 680.0)),
             ..default()
         },
-        Transform::from_xyz(-352.0, 8.0, 0.0),
+        Transform::from_xyz(-440.0, 0.0, -3.0),
         Stage::Portrait,
     ));
-    // Beat lane furniture: background + the hit line.
-    for i in 0..2 {
-        let (sprite, transform) = if i == 0 {
-            rect(0x12060d, Vec2::new(780.0, 56.0), -230.0, -300.0, -2.0)
-        } else {
-            rect(GOLD, Vec2::new(4.0, 56.0), -520.0, -300.0, -1.0)
-        };
-        commands.spawn((sprite, transform, Stage::Lane(i), Visibility::Hidden));
-    }
+    // Beat lane furniture: the track + the hit line.
+    commands.spawn((
+        Sprite {
+            image: lane_tex,
+            custom_size: Some(Vec2::new(780.0, 56.0)),
+            ..default()
+        },
+        Transform::from_xyz(-230.0, -302.0, -2.0),
+        Stage::Lane(0),
+        Visibility::Hidden,
+    ));
+    commands.spawn((
+        Sprite {
+            image: hitline,
+            custom_size: Some(Vec2::new(8.0, 56.0)),
+            ..default()
+        },
+        Transform::from_xyz(-520.0, -302.0, -1.0),
+        Stage::Lane(1),
+        Visibility::Hidden,
+    ));
     // Pools.
     for i in 0..BTN_POOL {
         commands.spawn((
-            rect(BTN, Vec2::new(100.0, 46.0), 0.0, 0.0, 1.0),
+            Sprite {
+                image: wash.clone(),
+                custom_size: Some(Vec2::new(100.0, 46.0)),
+                ..default()
+            },
+            Transform::from_xyz(0.0, 0.0, 1.0),
             Stage::Btn(i),
             Visibility::Hidden,
         ));
         commands.spawn((
             Text2d::new(""),
             TextFont {
-                font: regular.clone().into(),
+                font: semibold.clone().into(),
                 font_size: FontSize::Px(16.0),
                 ..default()
             },
@@ -1828,8 +2496,25 @@ fn setup(
     }
     for i in 0..NOTE_POOL {
         commands.spawn((
-            rect(GOLD, Vec2::new(16.0, 38.0), 0.0, -300.0, 0.0),
+            Sprite {
+                image: notes[0].clone(),
+                custom_size: Some(Vec2::new(20.0, 42.0)),
+                ..default()
+            },
+            Transform::from_xyz(0.0, -302.0, 0.0),
             Stage::Note(i),
+            Visibility::Hidden,
+        ));
+    }
+    for i in 0..DECO_POOL {
+        commands.spawn((
+            Sprite {
+                image: hairline.clone(),
+                custom_size: Some(Vec2::new(100.0, 3.0)),
+                ..default()
+            },
+            Transform::from_xyz(0.0, 0.0, -1.0),
+            Stage::Deco(i),
             Visibility::Hidden,
         ));
     }
@@ -1931,7 +2616,7 @@ fn autoplay_step(
             Screen::InSession => {
                 if ui.practice.is_some() {
                     if t > 1.7 {
-                        let (btns, _) = build_ui(snap, ui, data);
+                        let (btns, _, _) = build_ui(snap, ui, data);
                         if let Some(b) = btns.iter().find(|b| b.id == "guide") {
                             let act = b.act.clone();
                             fire(ui, 1, pending, act);
@@ -2034,8 +2719,18 @@ type TextStageQuery<'w, 's> = Query<
     Without<Sprite>,
 >;
 
+/// The skin-side system parameters, bundled (the clippy
+/// argument cap is the house style; Bevy's SystemParam is
+/// the sanctioned bundle).
+#[derive(SystemParam)]
+struct SkinSys<'w> {
+    fonts: Res<'w, FontRes>,
+    images: ResMut<'w, Assets<Image>>,
+    skins: ResMut<'w, Skins>,
+}
+
 fn sync_visuals(
-    fonts: Res<FontRes>,
+    mut sys: SkinSys,
     snap: Res<Snap>,
     ui: Res<Ui>,
     data: Res<PlayData>,
@@ -2043,8 +2738,9 @@ fn sync_visuals(
     mut sprite_q: Query<(&Stage, &mut Sprite, &mut Transform, &mut Visibility), Without<Text2d>>,
     mut text_q: TextStageQuery,
 ) {
-    let (btns, lines) = build_ui(&snap, &ui, &data.data);
+    let (btns, lines, decos) = build_ui(&snap, &ui, &data.data);
     model.btns.clone_from(&btns);
+    model.decos.clone_from(&decos);
     let lane_on = ui.view == View::Game
         && snap.screen == Screen::InSession
         && (ui.chart_live || ui.chart_pos > 0.0)
@@ -2058,18 +2754,13 @@ fn sync_visuals(
                     *vis = Visibility::Inherited;
                     transform.translation = Vec3::new(b.center.x, b.center.y, 1.0);
                     sprite.custom_size = Some(b.size);
-                    sprite.color = col(match (b.tone, ui.hover_idx == Some(*i)) {
-                        (Tone::Safety, true) => BTN_HOVER,
-                        (Tone::Safety, false) => BTN_SAFETY,
-                        (Tone::Guide, true) => BTN_HOVER,
-                        (Tone::Guide, false) => BTN_GUIDE,
-                        (Tone::Dim, _) => BTN,
-                        (Tone::Normal, true) => BTN_HOVER,
-                        (Tone::Normal, false) => BTN,
-                    });
-                    if b.tone == Tone::Dim {
-                        sprite.color = col(BTN).with_alpha(0.55);
-                    }
+                    sprite.image =
+                        btn_image(&mut sys.images, &mut sys.skins, b, ui.hover_idx == Some(*i));
+                    sprite.color = if b.tone == Tone::Dim {
+                        Color::WHITE.with_alpha(0.6)
+                    } else {
+                        Color::WHITE
+                    };
                 }
                 None => *vis = Visibility::Hidden,
             },
@@ -2079,14 +2770,21 @@ fn sync_visuals(
                     if dx.abs() < 620.0 {
                         *vis = Visibility::Inherited;
                         transform.translation.x = -520.0 + dx as f32;
-                        sprite.color = if ui.answered.contains(&note.beat) {
-                            col(VIOLET)
+                        sprite.custom_size = Some(Vec2::new(20.0, 42.0));
+                        sprite.image = if ui.answered.contains(&note.beat) {
+                            sys.skins.notes[1].clone()
                         } else if ui.missed.contains(&note.beat) {
-                            col(0x8a3033)
-                        } else if dx.abs() < 24.0 {
-                            col(INK)
+                            sys.skins.notes[2].clone()
                         } else {
-                            col(GOLD)
+                            sys.skins.notes[0].clone()
+                        };
+                        sprite.color = if dx.abs() < 24.0
+                            && !ui.answered.contains(&note.beat)
+                            && !ui.missed.contains(&note.beat)
+                        {
+                            Color::srgb(1.35, 1.3, 1.15)
+                        } else {
+                            Color::WHITE
                         };
                     } else {
                         *vis = Visibility::Hidden;
@@ -2101,6 +2799,24 @@ fn sync_visuals(
                     Visibility::Hidden
                 };
             }
+            Stage::Deco(i) => match decos.get(*i) {
+                Some(d) => {
+                    *vis = Visibility::Inherited;
+                    transform.translation = Vec3::new(d.center.x, d.center.y, -1.0);
+                    sprite.custom_size = Some(d.size);
+                    sprite.image = match d.skin {
+                        DecoSkin::Hairline => sys.skins.hairline.clone(),
+                        DecoSkin::StripRefusal => sys.skins.strip_refusal.clone(),
+                        DecoSkin::StripReadout => sys.skins.strip_readout.clone(),
+                        DecoSkin::Diamond => sys.skins.diamond.clone(),
+                        DecoSkin::Circle => sys.skins.circle.clone(),
+                        DecoSkin::BarBg => sys.skins.bar_bg.clone(),
+                        DecoSkin::BarFill => sys.skins.bar_fill.clone(),
+                    };
+                    sprite.color = Color::WHITE;
+                }
+                None => *vis = Visibility::Hidden,
+            },
             Stage::Portrait => {
                 // Her breathing: a presentation-layer
                 // transform of the still portrait (reported
@@ -2110,7 +2826,7 @@ fn sync_visuals(
                 let s = 1.0 + 0.006 * breath as f32;
                 transform.scale = Vec3::new(s, s, 1.0);
                 transform.translation.y =
-                    8.0 + 3.0 * (ui.time * std::f64::consts::TAU * 0.22 + 0.6).sin() as f32;
+                    3.0 * (ui.time * std::f64::consts::TAU * 0.22 + 0.6).sin() as f32;
                 sprite.color = if snap.surfaced {
                     Color::srgb(1.0, 0.88, 0.82)
                 } else if snap.screen == Screen::Aftercare {
@@ -2130,9 +2846,14 @@ fn sync_visuals(
                     if text.0 != b.label {
                         text.0 = b.label.clone();
                     }
-                    font.font = fonts.regular.clone().into();
+                    font.font = sys.fonts.semibold.clone().into();
                     font.font_size = FontSize::Px(if b.id == "act" { 14.5 } else { 16.5 });
-                    color.0 = col(if b.tone == Tone::Dim { DIM } else { INK });
+                    color.0 = col(match b.tone {
+                        // Dark ink on the accent fill.
+                        Tone::Guide => 0x2a1421,
+                        Tone::Dim => DIM,
+                        _ => INK,
+                    });
                     transform.translation = Vec3::new(b.center.x, b.center.y, 2.0);
                 }
                 None => *vis = Visibility::Hidden,
@@ -2143,10 +2864,10 @@ fn sync_visuals(
                     if text.0 != l.text {
                         text.0 = l.text.clone();
                     }
-                    font.font = if l.bold {
-                        fonts.bold.clone().into()
-                    } else {
-                        fonts.regular.clone().into()
+                    font.font = match l.face {
+                        Face::Display => sys.fonts.display.clone().into(),
+                        Face::Semi => sys.fonts.semibold.clone().into(),
+                        Face::Body => sys.fonts.regular.clone().into(),
                     };
                     font.font_size = FontSize::Px(l.size);
                     color.0 = col(l.color);
